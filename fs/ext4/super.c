@@ -3574,7 +3574,9 @@ static int ext4_fill_super(struct super_block *sb, void *data, int silent)
 		set_opt(sb, NO_UID32);
 	/* xattr user namespace & acls are now defaulted on */
 	set_opt(sb, XATTR_USER);
-	set_opt(sb, DIOREAD_NOLOCK);
+	/* as a default it must not keep smaller blocks from being mounted */
+	if (le32_to_cpu(es->s_log_block_size) == PAGE_SHIFT - BLOCK_SIZE_BITS)
+		set_opt(sb, DIOREAD_NOLOCK);
 #ifdef CONFIG_EXT4_FS_POSIX_ACL
 	set_opt(sb, POSIX_ACL);
 #endif
