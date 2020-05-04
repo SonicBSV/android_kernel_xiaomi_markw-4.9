@@ -868,8 +868,11 @@ int bdi_register(struct backing_dev_info *bdi, struct device *parent,
 		return 0;
 
 	va_start(args, fmt);
-	dev = device_create_vargs(bdi_class, parent, MKDEV(0, 0), bdi, fmt, args);
+	vsnprintf(bdi->dev_name, sizeof(bdi->dev_name), fmt, args);
 	va_end(args);
+
+	dev = device_create(bdi_class, parent, MKDEV(0, 0), bdi, "%s",
+			    bdi->dev_name);
 	if (IS_ERR(dev))
 		return PTR_ERR(dev);
 
