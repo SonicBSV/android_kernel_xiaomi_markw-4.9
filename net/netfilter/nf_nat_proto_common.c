@@ -81,10 +81,11 @@ void nf_nat_l4proto_unique_tuple(const struct nf_nat_l3proto *l3proto,
 		off = l3proto->secure_port(tuple, maniptype == NF_NAT_MANIP_SRC
 						  ? tuple->dst.u.all
 						  : tuple->src.u.all);
-	} else if (range->flags & NF_NAT_RANGE_PROTO_RANDOM_FULLY) {
+	} else if ((range->flags & NF_NAT_RANGE_PROTO_RANDOM_FULLY) ||
+		   maniptype != NF_NAT_MANIP_DST) {
 		off = prandom_u32();
 	} else {
-		off = prandom_u32();
+		off = 0;
 	}
 
 	attempts = range_size;
