@@ -368,6 +368,20 @@ static int enable_spk_ext_pa(struct snd_soc_codec *codec, int enable)
 {
 	struct snd_soc_card *card = codec->component.card;
 	struct msm_asoc_mach_data *pdata = snd_soc_card_get_drvdata(card);
+#ifdef CONFIG_MACH_XIAOMI_MARKW
+	/* markw AW8736 on GPIO96: pulse it (CAF static level would select */
+	/* the wrong PA mode). msm_spk_ext_pa_ctrl(false) = pulse ON.      */
+	if (enable) {
+		if (!pdata->pa_is_on) {
+			msm_spk_ext_pa_ctrl(pdata, false);
+			pdata->pa_is_on = 1;
+		}
+	} else {
+		msm_spk_ext_pa_ctrl(pdata, true);
+		pdata->pa_is_on = 0;
+	}
+	return 0;
+#endif
 #ifdef CONFIG_MACH_XIAOMI_C6
 	int pa_mode = EXT_PA_MODE;
 #else
@@ -488,7 +502,8 @@ static void msm_spk_ext_pa_delayed(struct work_struct *work)
 	if(pdata->pa_is_on == 0)
 	{
 	pr_debug("At %d In (%s), open pa\n", __LINE__, __FUNCTION__);
-	msm_spk_ext_pa_ctrl(pdata, true);
+	/* false = pulse ON (see msm_spk_ext_pa_ctrl); true drove PA off */
+	msm_spk_ext_pa_ctrl(pdata, false);
 	pdata->pa_is_on = 2;
 	}
 }
@@ -2965,31 +2980,33 @@ static int msm_setup_spk_ext_pa(struct platform_device *pdev, struct msm_asoc_ma
 		pr_debug("%s, spk_ext_pa_gpio_lc not exist!\n", __func__);
 	} else {
 		pr_debug("%s, spk_ext_pa_gpio_lc=%d\n", __func__, pdata->spk_ext_pa_gpio_lc);
+		/*
+		 * The spk_ext_pa_act/sus states are fetched here but never
+		 * used anywhere else; the markw DTS does not define them.
+		 * Treat pinctrl as best-effort: the gpio_request() below
+		 * must run regardless, otherwise GPIO96 is never claimed
+		 * and the AW8736 enable pin is never driven.
+		 */
 		pinctrl = devm_pinctrl_get(&pdev->dev);
 		if (IS_ERR(pinctrl)) {
-			pr_err("%s: Unable to get pinctrl handle\n", __func__);
-			return -EINVAL;
-		}
-		pinctrl_info.pinctrl = pinctrl;
-		/* get pinctrl handle for spk_ext_pa_gpio_lc */
-		pinctrl_info.spk_ext_pa_act = pinctrl_lookup_state(pinctrl, "spk_ext_pa_act");
-		if (IS_ERR(pinctrl_info.spk_ext_pa_act)) {
-			pr_err("%s: Unable to get pinctrl disable handle\n", __func__);
-			return -EINVAL;
-		}
-		pinctrl_info.spk_ext_pa_sus = pinctrl_lookup_state(pinctrl, "spk_ext_pa_sus");
-		if (IS_ERR(pinctrl_info.spk_ext_pa_sus)) {
-			pr_err("%s: Unable to get pinctrl active handle\n", __func__);
-			return -EINVAL;
+			pr_debug("%s: Unable to get pinctrl handle\n", __func__);
+		} else {
+			pinctrl_info.pinctrl = pinctrl;
+			pinctrl_info.spk_ext_pa_act =
+				pinctrl_lookup_state(pinctrl, "spk_ext_pa_act");
+			if (IS_ERR(pinctrl_info.spk_ext_pa_act))
+				pr_debug("%s: no spk_ext_pa_act state\n", __func__);
+			pinctrl_info.spk_ext_pa_sus =
+				pinctrl_lookup_state(pinctrl, "spk_ext_pa_sus");
+			if (IS_ERR(pinctrl_info.spk_ext_pa_sus))
+				pr_debug("%s: no spk_ext_pa_sus state\n", __func__);
 		}
 		if (gpio_is_valid(pdata->spk_ext_pa_gpio_lc))
 		{
 			pr_debug("%s, spk_ext_pa_gpio_lc request\n", __func__);
 			ret = gpio_request(pdata->spk_ext_pa_gpio_lc, "ext/PA-GPIO");
-			if (ret != 0) {
+			if (ret != 0)
 				pr_debug("Failed to request /ext/PA-GPIO: %d\n", ret);
-				return -EINVAL;
-			}
 			pr_debug("At %d In (%s), set spk_ext_pa_gpio_lc to low\n", __LINE__, __FUNCTION__);
 			gpio_direction_output(pdata->spk_ext_pa_gpio_lc, 0);
 			mdelay(2);

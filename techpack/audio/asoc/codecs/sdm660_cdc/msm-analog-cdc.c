@@ -1915,6 +1915,8 @@ static int set_external_spk_pa(struct snd_kcontrol *kcontrol,
 		return 0;
 	external_spk_control = ucontrol->value.integer.value[0];
 	msm_spk_ext_pa_ctrl(pdata, external_spk_control);
+	/* Speaker PA Open=OFF pulses AW8736 on, ON drives it off */
+	pdata->pa_is_on = !external_spk_control;
 	return 1;
 }
 #endif
@@ -2347,9 +2349,10 @@ static int msm_anlg_cdc_codec_enable_spk_pa(struct snd_soc_dapm_widget *w,
 					       DIG_CDC_EVENT_RX3_MUTE_OFF);
 		snd_soc_update_bits(codec, w->reg, 0x80, 0x80);
 #ifdef CONFIG_MACH_XIAOMI_MARKW
-		pdata->pa_is_on = 0;
-		pr_debug("At %d In (%s), will run msm_spk_ext_pa_ctrl, true\n", __LINE__, __FUNCTION__);
-		schedule_delayed_work(&pdata->pa_gpio_work, msecs_to_jiffies(40));
+		if (!pdata->pa_is_on) {
+			pr_debug("At %d In (%s), will run msm_spk_ext_pa_delayed\n", __LINE__, __FUNCTION__);
+			schedule_delayed_work(&pdata->pa_gpio_work, msecs_to_jiffies(40));
+		}
 #endif
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
