@@ -110,6 +110,14 @@ static int aw2013_read(struct aw2013_chip *chip, u8 reg, u8 *val)
     return 0;
 }
 
+static void aw2013_regulators_off(struct aw2013_chip *chip)
+{
+    if (chip->vcc && !IS_ERR(chip->vcc))
+        regulator_disable(chip->vcc);
+    if (chip->vdd && !IS_ERR(chip->vdd))
+        regulator_disable(chip->vdd);
+}
+
 static int aw2013_power_set(struct aw2013_chip *chip, bool on)
 {
     int ret;
@@ -142,8 +150,10 @@ static int aw2013_power_set(struct aw2013_chip *chip, bool on)
             usleep_range(2000, 2500);
 
         ret = aw2013_write(chip, AW_REG_GLOBAL_CTRL, AW_GCR_ENABLE);
-        if (ret < 0)
+        if (ret < 0) {
+            aw2013_regulators_off(chip);
             return ret;
+        }
 
         chip->powered = true;
         return 0;
@@ -154,11 +164,7 @@ static int aw2013_power_set(struct aw2013_chip *chip, bool on)
 
     /* disable chip */
     aw2013_write(chip, AW_REG_GLOBAL_CTRL, 0);
-
-    if (chip->vcc && !IS_ERR(chip->vcc))
-        regulator_disable(chip->vcc);
-    if (chip->vdd && !IS_ERR(chip->vdd))
-        regulator_disable(chip->vdd);
+    aw2013_regulators_off(chip);
 
     chip->powered = false;
     return 0;
@@ -179,7 +185,6 @@ static void aw2013_apply_one_locked(struct aw2013_led *led)
 {
     struct aw2013_chip *chip = led->chip;
     u8 cfg;
-    u8 enable_mask;
     u8 t_rise, t_hold, t_fall, t_off;
     int ret;
 
@@ -213,9 +218,7 @@ static void aw2013_apply_one_locked(struct aw2013_led *led)
 
     aw2013_write(chip, AW_REG_LED_CFG_BASE + led->id, cfg);
     aw2013_write(chip, AW_REG_PWM_BASE + led->id, led->brightness);
-
-    /* enable bit computed later */
-    (void)enable_mask;
+    /* the enable bit is written by aw2013_update_enable_locked() */
 }
 
 static void aw2013_update_enable_locked(struct aw2013_chip *chip)
@@ -244,18 +247,19 @@ static void aw2013_work_fn(struct work_struct *work)
 
     any_on = aw2013_any_led_active_locked(chip);
 
-    ret = aw2013_power_set(chip, any_on);
-    if (ret) {
-        mutex_unlock(&chip->lock);
-        return;
-    }
-
     if (any_on) {
+        ret = aw2013_power_set(chip, true);
+        if (ret) {
+            mutex_unlock(&chip->lock);
+            return;
+        }
+
         for (i = 0; i < chip->num_leds; i++)
             aw2013_apply_one_locked(&chip->leds[i]);
 
         aw2013_update_enable_locked(chip);
-    } else {
+    } else if (chip->powered) {
+        /* the registers must be written before the supplies go away */
         aw2013_update_enable_locked(chip);
         aw2013_power_set(chip, false);
     }
@@ -526,7 +530,8 @@ static void aw2013_shutdown(struct i2c_client *client)
         return;
 
     mutex_lock(&chip->lock);
-    aw2013_write(chip, AW_REG_LED_ENABLE, 0);
+    if (chip->powered)
+        aw2013_write(chip, AW_REG_LED_ENABLE, 0);
     aw2013_power_set(chip, false);
     mutex_unlock(&chip->lock);
 }
