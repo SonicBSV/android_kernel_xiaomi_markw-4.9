@@ -23,6 +23,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_qos.h>
+#include <linux/workqueue.h>
 #include <soc/qcom/scm.h>
 
 /* Оптимизированные тайминги (микросекунды) */
@@ -54,13 +55,13 @@ struct fpc1020_data {
 #endif
     struct wakeup_source ttw_wl;
     struct pm_qos_request pm_qos_req;
+    struct delayed_work pm_qos_work;
     int irq_gpio;
     int rst_gpio;
     struct mutex lock;
     bool prepared;
     atomic_t wakeup_enabled;
     bool compatible_enabled;
-    bool pm_qos_enabled;
 };
 
 static struct kernfs_node *soc_symlink;
@@ -71,16 +72,27 @@ static int fpc1020_request_named_gpio(struct fpc1020_data *fpc1020,
                                        const char *label, int *gpio);
 static int hw_reset(struct fpc1020_data *fpc1020);
 
-/* PM QoS helper */
-static inline void fpc_pm_qos_update(struct fpc1020_data *fpc1020, bool enable)
+/*
+ * Пока TEE читает датчик, не даём CPU уходить в глубокий сон.
+ * Ограничение снимается само через FPC_TTW_HOLD_TIME: об окончании чтения
+ * драйвер не узнаёт, а постоянное ограничение оставляет cpuidle только WFI.
+ */
+#define FPC_QOS_LATENCY_US 100
+
+static void fpc_pm_qos_release(struct work_struct *work)
 {
-    if (enable && !fpc1020->pm_qos_enabled) {
-        pm_qos_update_request(&fpc1020->pm_qos_req, 100);
-        fpc1020->pm_qos_enabled = true;
-    } else if (!enable && fpc1020->pm_qos_enabled) {
-        pm_qos_update_request(&fpc1020->pm_qos_req, PM_QOS_DEFAULT_VALUE);
-        fpc1020->pm_qos_enabled = false;
-    }
+    struct fpc1020_data *fpc1020 = container_of(to_delayed_work(work),
+                                                struct fpc1020_data,
+                                                pm_qos_work);
+
+    pm_qos_update_request(&fpc1020->pm_qos_req, PM_QOS_DEFAULT_VALUE);
+}
+
+static inline void fpc_pm_qos_kick(struct fpc1020_data *fpc1020)
+{
+    pm_qos_update_request(&fpc1020->pm_qos_req, FPC_QOS_LATENCY_US);
+    mod_delayed_work(system_wq, &fpc1020->pm_qos_work,
+                     msecs_to_jiffies(FPC_TTW_HOLD_TIME));
 }
 
 #ifdef LINUX_CONTROL_SPI_CLK
@@ -427,7 +439,7 @@ static irqreturn_t fpc1020_irq_handler(int irq, void *handle)
     dev_dbg(fpc1020->dev, "%s\n", __func__);
 
     /* Активируем PM QoS для быстрой обработки */
-    fpc_pm_qos_update(fpc1020, true);
+    fpc_pm_qos_kick(fpc1020);
 
     if (atomic_read(&fpc1020->wakeup_enabled))
         __pm_wakeup_event(&fpc1020->ttw_wl, FPC_TTW_HOLD_TIME);
@@ -479,7 +491,6 @@ static int fpc1020_probe(struct platform_device *pdev)
     }
 
     fpc1020->dev = dev;
-    fpc1020->pm_qos_enabled = false;
     dev_set_drvdata(dev, fpc1020);
 
     if (!np) {
@@ -520,6 +531,7 @@ static int fpc1020_probe(struct platform_device *pdev)
     /* Инициализация PM QoS */
     pm_qos_add_request(&fpc1020->pm_qos_req, PM_QOS_CPU_DMA_LATENCY, 
                        PM_QOS_DEFAULT_VALUE);
+    INIT_DELAYED_WORK(&fpc1020->pm_qos_work, fpc_pm_qos_release);
 
     rc = sysfs_create_group(&dev->kobj, &attribute_group);
     if (rc) {
@@ -563,6 +575,7 @@ static int fpc1020_remove(struct platform_device *pdev)
         kernfs_remove_by_name(soc_symlink->parent, soc_symlink->name);
 
     sysfs_remove_group(&pdev->dev.kobj, &attribute_group);
+    cancel_delayed_work_sync(&fpc1020->pm_qos_work);
     pm_qos_remove_request(&fpc1020->pm_qos_req);
     wakeup_source_trash(&fpc1020->ttw_wl);
     mutex_destroy(&fpc1020->lock);
@@ -576,7 +589,6 @@ static int fpc1020_suspend(struct device *dev)
 {
     struct fpc1020_data *fpc1020 = dev_get_drvdata(dev);
 
-    fpc_pm_qos_update(fpc1020, false);
     fpc1020->clocks_suspended = fpc1020->clocks_enabled;
     set_clks(fpc1020, false);
 
