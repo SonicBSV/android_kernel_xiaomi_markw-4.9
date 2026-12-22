@@ -436,7 +436,11 @@
 &led_flash0 {
         /delete-property/ qcom,switch-source;
 	qcom,flash-source = <&pmi8950_flash0 &pmi8950_flash1>;
-	qcom,torch-source = <&pmi8950_torch0 &pmi8950_torch1 &pmi8950_torch2>;
+	/*
+	 * torch2 ("flashlight") drives the same LED as torch1. As a third
+	 * source it switches that LED off when user space sets two currents.
+	 */
+	qcom,torch-source = <&pmi8950_torch0 &pmi8950_torch1>;
 };
 
 &thermal_zones {
