@@ -281,6 +281,8 @@ struct ft5x06_ts_data {
 	struct dentry *dir;
 	u16 addr;
 	bool suspended;
+	bool gesture_suspend;
+	bool gesture_irq_wake;
 	char *ts_info;
 	u8 *tch_data;
 	u32 tch_data_len;

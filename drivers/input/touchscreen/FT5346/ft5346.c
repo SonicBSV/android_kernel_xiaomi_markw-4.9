@@ -44,7 +44,9 @@
 #define FTS_GESTRUE_POINTS 				255
 #define FTS_GESTRUE_POINTS_HEADER 		8
 
+#ifndef CONFIG_MACH_XIAOMI
 static void Ctp_Gesture_Fucntion_Proc_File(void);
+#endif
 static char gtp_gesture_value;
 static char gtp_gesture_onoff = '0';
 unsigned short coordinate_x[150] = {0};
@@ -294,7 +296,8 @@ static int fts_read_Gesturedata(struct input_dev *ip_dev)
 	/* FW */
 	if (fts_updateinfo_curr.CHIP_ID == 0x54 || fts_updateinfo_curr.CHIP_ID == 0x58) {
 		gesture_id = buf[0];
-		pointnum = (short)(buf[1]) & 0xff;
+		/* the controller reports up to 255 points */
+		pointnum = min_t(short, buf[1], ARRAY_SIZE(coordinate_x));
 		buf[0] = 0xd3;
 
 		if ((pointnum * 4 + 8) < 255) {
@@ -385,7 +388,7 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 	struct input_dev *ip_dev;
 	int rc, i, ret;
 	u32 id, x, y, status, num_touches;
-	u8 reg = 0x00, *buf, state;
+	u8 reg = 0x00, *buf, state = 0;
 	bool update_input = false;
 	int keys = 0;
 
@@ -420,11 +423,12 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 	}
 
 #if WT_CTP_GESTURE_SUPPORT
-			if (gtp_gesture_onoff == '1') {
+			if (data->gesture_suspend) {
 				static unsigned long last_gesture_time;
 				ret = ft5x0x_read_reg(gesture_client, 0xd0, &state);
 				if (ret < 0) {
 					CTP_ERROR("read gesture state fail");
+					state = 0;
 				}
 				if (state == 1) {
 					/* Debounce: ignore gestures within 500ms */
@@ -437,6 +441,8 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 			}
 #endif
 
+	num_touches = buf[FT_TD_STATUS] & FT_STATUS_NUM_TP_MASK;
+
 	for (i = 0; i < data->pdata->num_max_touches; i++) {
 		id = (buf[FT_TOUCH_ID_POS + FT_ONE_TCH_LEN * i]) >> 4;
 		if (id >= FT_MAX_ID)
@@ -448,8 +454,6 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 		    (buf[FT_TOUCH_Y_L_POS + FT_ONE_TCH_LEN * i]);
 
 		status = buf[FT_TOUCH_EVENT_POS + FT_ONE_TCH_LEN * i] >> 6;
-
-		num_touches = buf[FT_TD_STATUS] & FT_STATUS_NUM_TP_MASK;
 
 		/* invalid combination */
 		if (!num_touches && !status && !id)
@@ -700,10 +704,12 @@ static int ft5x06_ts_suspend(struct device *dev)
 			ft5x0x_write_reg(gesture_client, 0xd8, 0xff);
 		}
 		/* Allow IRQ to wake system - do NOT disable IRQ here */
-		if (enable_irq_wake(data->client->irq))
+		data->gesture_irq_wake = !enable_irq_wake(data->client->irq);
+		if (!data->gesture_irq_wake)
 			dev_err(dev, "Failed to enable IRQ wake\n");
 		else
 			dev_info(dev, "IRQ wake enabled successfully\n");
+		data->gesture_suspend = true;
 		data->suspended = true;
 		return 0;
 	}
@@ -754,24 +760,33 @@ static int ft5x06_ts_resume(struct device *dev)
 	struct ft5x06_ts_data *data = dev_get_drvdata(dev);
 	int err;
 
+	/*
+	 * Doze and unblank both end up here. Resuming twice would reset the
+	 * controller under the finger and unbalance the IRQ depth.
+	 */
+	if (!data->suspended) {
+		dev_dbg(dev, "Already in awake state\n");
+		return 0;
+	}
 
 #if WT_CTP_GESTURE_SUPPORT
-	/* If gesture was enabled, do NOT power-cycle/reset here.
-	 * Just exit gesture mode and restore IRQ wake symmetry.
+	/* If the controller was suspended in gesture mode, do NOT
+	 * power-cycle/reset here. Just exit gesture mode and restore IRQ wake
+	 * symmetry. The current gesture setting must not be used, it may have
+	 * been changed while the screen was off.
 	 */
-	if (READ_ONCE(gtp_gesture_onoff) == '1') {
+	if (data->gesture_suspend) {
 		/* Exit gesture mode */
 		ft5x0x_write_reg(gesture_client, 0xD0, 0x00);
-		disable_irq_wake(data->client->irq);
+		if (data->gesture_irq_wake)
+			disable_irq_wake(data->client->irq);
+		data->gesture_irq_wake = false;
+		data->gesture_suspend = false;
 		data->suspended = false;
 		dev_info(dev, "Gesture resume done\n");
 		return 0;
 	}
 #endif
-
-	if (!data->suspended) {
-		dev_dbg(dev, "Already in awake state\n");
-	}
 
 	if (data->pdata->power_on) {
 		err = data->pdata->power_on(true);
@@ -798,7 +813,8 @@ static int ft5x06_ts_resume(struct device *dev)
 	enable_irq(data->client->irq);
 
 #if CTP_CHARGER_DETECT
-		batt_psy = power_supply_get_by_name("usb");
+		if (!batt_psy)
+			batt_psy = power_supply_get_by_name("usb");
 		if (!batt_psy)
 			CTP_ERROR("tp resume battery supply not found\n");
 		else {

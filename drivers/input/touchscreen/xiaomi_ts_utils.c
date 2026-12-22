@@ -1,3 +1,5 @@
+#include <linux/fs.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/proc_fs.h>
 #include <linux/uaccess.h>
@@ -20,26 +22,25 @@ static ssize_t proc_gesture_onoff_read(struct file *file,
 					char __user *page,
 					size_t count, loff_t *ppos)
 {
+	char buf[16];
 	int num;
 
-	if (*ppos)
-		return 0;
+	num = scnprintf(buf, sizeof(buf), "%d\n", gesture_on_off);
 
-	num = sprintf(page, "%d\n", gesture_on_off);
-	*ppos += num;
-	return num;
+	return simple_read_from_buffer(page, count, ppos, buf, num);
 }
 
 static ssize_t proc_gesture_onoff_write(struct file *file,
 					const char __user *buffer,
 					size_t count, loff_t *ppos)
 {
-	char buf[10];
+	int ret, val;
 
-	if (copy_from_user(buf, buffer, sizeof(buf)))
-		return -EFAULT;
+	ret = kstrtoint_from_user(buffer, count, 10, &val);
+	if (ret)
+		return ret;
 
-	sscanf(buf, "%d", &gesture_on_off);
+	gesture_on_off = val;
 	if (gesture_on_off_callback != NULL)
 		gesture_on_off_callback(gesture_on_off_priv, gesture_on_off);
 
