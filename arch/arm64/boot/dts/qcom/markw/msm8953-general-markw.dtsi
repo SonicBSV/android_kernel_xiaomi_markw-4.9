@@ -412,6 +412,7 @@
 
         aw2013,red {
             aw2013,name = "red";
+            linux,default-trigger = "battery-red";
             aw2013,id = <0>;
             aw2013,max-brightness = <255>;
             aw2013,max-current = <2>;    /* 0..3, x 5 mA */
@@ -419,6 +420,7 @@
 
         aw2013,green {
             aw2013,name = "green";
+            linux,default-trigger = "battery-green";
             aw2013,id = <1>;
             aw2013,max-brightness = <255>;
             aw2013,max-current = <2>;

@@ -8,7 +8,8 @@
  *  - on_off_ms ("on off" in ms), rounded to what the chip can do
  *
  * DTS:
- *  aw2013@45 { ... child nodes with aw2013,name aw2013,id aw2013,max-current ... }
+ *  aw2013@45 { ... child nodes with aw2013,name aw2013,id aw2013,max-current
+ *  and, if a trigger is to drive the LED, linux,default-trigger ... }
  */
 
 #include <linux/module.h>
@@ -121,6 +122,7 @@ struct aw2013_chip {
     struct regulator *vdd;
     struct regulator *vcc;
     bool powered;
+    bool stopped;       /* shut down or removed, stays off */
 
     u32 power_on_delay_us;
 
@@ -357,7 +359,7 @@ static void aw2013_work_fn(struct work_struct *work)
 
     mutex_lock(&chip->lock);
 
-    any_on = aw2013_any_led_active_locked(chip);
+    any_on = aw2013_any_led_active_locked(chip) && !chip->stopped;
 
     if (any_on) {
         ret = aw2013_power_set(chip, true);
@@ -577,6 +579,9 @@ static int aw2013_parse_child(struct aw2013_chip *chip,
     if (tmp > AW2013_MAX_CURRENT) tmp = AW2013_MAX_CURRENT;
     led->max_current = (u8)tmp;
 
+    (void)of_property_read_string(np, "linux,default-trigger",
+                                  &led->cdev.default_trigger);
+
     led->brightness = 0;
     led->blinking = false;
     led->on_ms = AW_ON_MS_DEFAULT;
@@ -586,13 +591,21 @@ static int aw2013_parse_child(struct aw2013_chip *chip,
     led->cdev.brightness_set = aw2013_brightness_set;
     led->cdev.blink_set = aw2013_blink_set;
 
-    ret = led_classdev_register(&chip->client->dev, &led->cdev);
+    return 0;
+}
+
+static int aw2013_register_led(struct aw2013_led *led)
+{
+    int ret;
+
+    ret = led_classdev_register(&led->chip->client->dev, &led->cdev);
     if (ret)
         return ret;
 
     ret = sysfs_create_group(&led->cdev.dev->kobj, &aw2013_led_attr_group);
     if (ret) {
         led_classdev_unregister(&led->cdev);
+        cancel_work_sync(&led->work);
         return ret;
     }
 
@@ -607,6 +620,17 @@ static void aw2013_unregister_all(struct aw2013_chip *chip, int count)
         led_classdev_unregister(&chip->leds[i].cdev);
         cancel_work_sync(&chip->leds[i].work);
     }
+}
+
+/* switch everything off for good: a trigger may still fire after this */
+static void aw2013_stop(struct aw2013_chip *chip)
+{
+    mutex_lock(&chip->lock);
+    chip->stopped = true;
+    if (chip->powered)
+        aw2013_write(chip, AW_REG_LED_ENABLE, 0);
+    aw2013_power_set(chip, false);
+    mutex_unlock(&chip->lock);
 }
 
 static int aw2013_probe(struct i2c_client *client,
@@ -663,14 +687,26 @@ static int aw2013_probe(struct i2c_client *client,
 
     idx = 0;
     for_each_child_of_node(np, child) {
-        if (idx >= num)
+        if (idx >= num) {
+            of_node_put(child);
             break;
+        }
         ret = aw2013_parse_child(chip, child, idx);
         if (ret) {
-            aw2013_unregister_all(chip, idx);
+            of_node_put(child);
             return ret;
         }
         idx++;
+    }
+
+    /* a trigger may light an LED at once, and the work handles all of them */
+    for (idx = 0; idx < num; idx++) {
+        ret = aw2013_register_led(&chip->leds[idx]);
+        if (ret) {
+            aw2013_unregister_all(chip, idx);
+            aw2013_stop(chip);
+            return ret;
+        }
     }
 
     dev_info(&client->dev, "AW2013 probed, leds=%d\n", idx);
@@ -684,7 +720,7 @@ static int aw2013_remove(struct i2c_client *client)
         return 0;
 
     aw2013_unregister_all(chip, chip->num_leds);
-    aw2013_power_set(chip, false);
+    aw2013_stop(chip);
     return 0;
 }
 
@@ -694,11 +730,7 @@ static void aw2013_shutdown(struct i2c_client *client)
     if (!chip)
         return;
 
-    mutex_lock(&chip->lock);
-    if (chip->powered)
-        aw2013_write(chip, AW_REG_LED_ENABLE, 0);
-    aw2013_power_set(chip, false);
-    mutex_unlock(&chip->lock);
+    aw2013_stop(chip);
 }
 
 static const struct i2c_device_id aw2013_i2c_id[] = {
