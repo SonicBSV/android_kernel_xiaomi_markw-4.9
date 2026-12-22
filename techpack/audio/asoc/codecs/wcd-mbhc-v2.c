@@ -329,6 +329,11 @@ out_micb_en:
 		if (micbias2)
 			/* Disable cs, pullup & enable micbias */
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_MB);
+#ifdef CONFIG_MACH_XIAOMI_MARKW
+		else if (mbhc->current_plug != MBHC_PLUG_TYPE_NONE)
+			/* Buttons are detected with micbias, as in stock */
+			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_MB);
+#endif
 		else
 			/* Disable micbias, pullup & enable cs */
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_CS);
@@ -347,6 +352,11 @@ out_micb_en:
 		if (micbias2)
 			/* Disable cs, pullup & enable micbias */
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_MB);
+#ifdef CONFIG_MACH_XIAOMI_MARKW
+		else if (mbhc->current_plug != MBHC_PLUG_TYPE_NONE)
+			/* Buttons are detected with micbias, as in stock */
+			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_MB);
+#endif
 		else
 			/* Disable micbias, pullup & enable cs */
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_CS);

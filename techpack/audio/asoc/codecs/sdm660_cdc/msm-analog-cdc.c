@@ -217,7 +217,7 @@ static void msm_anlg_cdc_configure_cap(struct snd_soc_codec *codec,
 static bool msm_anlg_cdc_use_mb(struct snd_soc_codec *codec);
 
 #ifdef CONFIG_MACH_XIAOMI_MARKW
-extern int msm_spk_ext_pa_ctrl(struct msm_asoc_mach_data *pdatadata, bool value);
+extern int msm_spk_ext_pa_ctrl(struct msm_asoc_mach_data *pdata, bool value);
 #endif
 
 static int get_codec_version(struct sdm660_cdc_priv *sdm660_cdc)
@@ -1914,6 +1914,8 @@ static int set_external_spk_pa(struct snd_kcontrol *kcontrol,
 	if (external_spk_control == ucontrol->value.integer.value[0])
 		return 0;
 	external_spk_control = ucontrol->value.integer.value[0];
+	/* a pending DAPM request must not override the new setting */
+	cancel_delayed_work_sync(&pdata->pa_gpio_work);
 	msm_spk_ext_pa_ctrl(pdata, external_spk_control);
 	/* Speaker PA Open=OFF pulses AW8736 on, ON drives it off */
 	pdata->pa_is_on = !external_spk_control;
@@ -3338,6 +3340,16 @@ static int msm_anlg_cdc_codec_enable_lo_pa(struct snd_soc_dapm_widget *w,
 	case SND_SOC_DAPM_POST_PMU:
 		msm_anlg_cdc_dig_notifier_call(codec,
 				       DIG_CDC_EVENT_RX3_MUTE_OFF);
+#ifdef CONFIG_MACH_XIAOMI_MARKW
+		/*
+		 * PRE_PMD shuts the external PA down. Bring it back if the
+		 * speaker path is still selected, the mixer control does
+		 * nothing when it is set to the value it already has.
+		 */
+		if (!external_spk_control && !pdata->pa_is_on)
+			schedule_delayed_work(&pdata->pa_gpio_work,
+					      msecs_to_jiffies(40));
+#endif
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
 #ifdef CONFIG_MACH_XIAOMI_MARKW

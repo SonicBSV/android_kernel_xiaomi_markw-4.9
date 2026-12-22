@@ -31,9 +31,6 @@
 #include "msm-pcm-routing-v2.h"
 #include "codecs/msm-cdc-pinctrl.h"
 #include "msm8952.h"
-#ifdef CONFIG_MACH_XIAOMI_MARKW
-#include <linux/sched.h>
-#endif
 #define DRV_NAME "msm8952-asoc-wcd"
 
 #define MSM_INT_DIGITAL_CODEC "msm-dig-codec"
@@ -76,7 +73,7 @@ static int msm8952_mclk_event(struct snd_soc_dapm_widget *w,
 static int msm8952_wsa_switch_event(struct snd_soc_dapm_widget *w,
 			      struct snd_kcontrol *kcontrol, int event);
 #ifdef CONFIG_MACH_XIAOMI_MARKW
-int msm_spk_ext_pa_ctrl(struct msm_asoc_mach_data *pdatadata, bool value);
+int msm_spk_ext_pa_ctrl(struct msm_asoc_mach_data *pdata, bool value);
 #endif
 
 /*
@@ -92,11 +89,7 @@ static struct wcd_mbhc_config mbhc_cfg = {
 	.swap_gnd_mic = NULL,
 	.hs_ext_micbias = false,
 	.key_code[0] = KEY_MEDIA,
-#ifdef CONFIG_MACH_XIAOMI_C6
-	.key_code[1] = BTN_1,
-	.key_code[2] = BTN_2,
-	.key_code[3] = 0,
-#ifdef CONFIG_MACH_XIAOMI_MARKW
+#if defined(CONFIG_MACH_XIAOMI_C6) || defined(CONFIG_MACH_XIAOMI_MARKW)
 	.key_code[1] = BTN_1,
 	.key_code[2] = BTN_2,
 	.key_code[3] = 0,
@@ -104,7 +97,6 @@ static struct wcd_mbhc_config mbhc_cfg = {
 	.key_code[1] = KEY_VOICECOMMAND,
 	.key_code[2] = KEY_VOLUMEUP,
 	.key_code[3] = KEY_VOLUMEDOWN,
-#endif
 #endif
 	.key_code[4] = 0,
 	.key_code[5] = 0,
@@ -381,7 +373,7 @@ static int enable_spk_ext_pa(struct snd_soc_codec *codec, int enable)
 		pdata->pa_is_on = 0;
 	}
 	return 0;
-#endif
+#else
 #ifdef CONFIG_MACH_XIAOMI_C6
 	int pa_mode = EXT_PA_MODE;
 #else
@@ -429,65 +421,58 @@ static int enable_spk_ext_pa(struct snd_soc_codec *codec, int enable)
 #endif
 	}
 	return 0;
+#endif /* !CONFIG_MACH_XIAOMI_MARKW */
 }
 
 #ifdef CONFIG_MACH_XIAOMI_MARKW
-int msm_spk_ext_pa_ctrl(struct msm_asoc_mach_data *pdatadata, bool value)
+/*
+ * The loudspeaker is driven by an external AW8736 amplifier, GPIO96 is wired
+ * to its SHDN pin. The amplifier is controlled over that single wire:
+ *
+ *  - it counts the rising edges and uses their number as the operating mode;
+ *    EXT_PA_MODE is the mode the stock 3.18 kernel selects,
+ *  - every high and low phase of the train has to last 0.75 - 10 us,
+ *  - a low level longer than 500 us shuts it down and restarts the count.
+ */
+#define AW8736_PULSE_US		2
+#define AW8736_SHDN_US		1000
+#define AW8736_START_US		3000
+
+/* value: false - switch the amplifier on, true - shut it down */
+int msm_spk_ext_pa_ctrl(struct msm_asoc_mach_data *pdata, bool value)
 {
-	struct msm_asoc_mach_data *pdata = pdatadata;
-	bool on_off = !value;
-	int ret = 0;
-	struct sched_param param;
-	int maxpri;
+	int gpio = pdata->spk_ext_pa_gpio_lc;
+	unsigned long flags;
+	int i;
 
-	maxpri = MAX_USER_RT_PRIO - 1;
-	pr_debug("whl apk pa ctl -> high priorty start priorty = %d\n", maxpri);
-	param.sched_priority = maxpri;
+	pr_debug("%s: %s speaker PA, pa_is_on=%d, gpio=%d\n", __func__,
+		value ? "disable" : "enable", pdata->pa_is_on, gpio);
 
-	if(sched_setscheduler(current, SCHED_FIFO, &param) == -1)
-	{
-		pr_debug("whl sched_setscheduler failed\n");
-	}
-	pr_debug("whl apk pa ctl -> high priorty end\n");
-
-	pr_debug("%s, pa_is_on=%d, spk_ext_pa_gpio_lc=%d, on_off=%d\n", __func__, pdata->pa_is_on, pdata->spk_ext_pa_gpio_lc, on_off);
-	if (gpio_is_valid(pdata->spk_ext_pa_gpio_lc))
-	{
-        ret = msm_cdc_pinctrl_select_active_state(pdata->mi2s_gpio_p[PRIM_MI2S]);
-		if (ret) {
-			pr_err("%s: gpio set cannot be de-activated %s\n",
-					__func__, "pri_i2s");
-			return ret;
-		}
-		if (on_off)
-		{
-			gpio_direction_output(pdata->spk_ext_pa_gpio_lc, 0);
-			mdelay(2);
-			pr_debug("111111 At %d In (%s), set pa\n", __LINE__, __FUNCTION__);
-			gpio_set_value(pdata->spk_ext_pa_gpio_lc, 0);
-			mdelay(2);
-			gpio_set_value(pdata->spk_ext_pa_gpio_lc, 1);
-
-			gpio_set_value(pdata->spk_ext_pa_gpio_lc, 0);
-			gpio_set_value(pdata->spk_ext_pa_gpio_lc, 1);
-			pr_debug("At %d In (%s), will delay\n", __LINE__, __FUNCTION__);
-			msleep(3);
-			printk("At %d In (%s), after open pa, spk_ext_pa_gpio_lc=%d\n", __LINE__, __FUNCTION__, gpio_get_value(pdata->spk_ext_pa_gpio_lc));
-
-		}
-		else {
-
-			gpio_set_value(pdata->spk_ext_pa_gpio_lc, 0);
-			printk("At %d In (%s), after close pa, spk_ext_pa_gpio_lc=%d\n", __LINE__, __FUNCTION__, gpio_get_value(pdata->spk_ext_pa_gpio_lc));
-		}
-	}
-	else
-	{
-		pr_debug("%s, error\n", __func__);
-		ret = -EINVAL;
+	if (!gpio_is_valid(gpio)) {
+		pr_err("%s: Invalid gpio: %d\n", __func__, gpio);
+		return -EINVAL;
 	}
 
-	return ret;
+	gpio_direction_output(gpio, 0);
+	if (value)
+		return 0;
+
+	/* make sure the train starts from the shutdown state */
+	usleep_range(AW8736_SHDN_US, AW8736_SHDN_US + 100);
+
+	/* a preempted train would be latched as another mode */
+	local_irq_save(flags);
+	for (i = 0; i < EXT_PA_MODE; i++) {
+		gpio_set_value(gpio, 0);
+		udelay(AW8736_PULSE_US);
+		gpio_set_value(gpio, 1);
+		udelay(AW8736_PULSE_US);
+	}
+	local_irq_restore(flags);
+
+	usleep_range(AW8736_START_US, AW8736_START_US + 100);
+
+	return 0;
 }
 
 static void msm_spk_ext_pa_delayed(struct work_struct *work)
@@ -497,14 +482,11 @@ static void msm_spk_ext_pa_delayed(struct work_struct *work)
 
 	dwork = to_delayed_work(work);
 	pdata = container_of(dwork, struct msm_asoc_mach_data, pa_gpio_work);
-	pr_debug("At %d In (%s), enter, pdata->pa_is_on=%d\n", __LINE__, __FUNCTION__, pdata->pa_is_on);
 
-	if(pdata->pa_is_on == 0)
-	{
-	pr_debug("At %d In (%s), open pa\n", __LINE__, __FUNCTION__);
-	/* false = pulse ON (see msm_spk_ext_pa_ctrl); true drove PA off */
-	msm_spk_ext_pa_ctrl(pdata, false);
-	pdata->pa_is_on = 2;
+	if (!pdata->pa_is_on) {
+		/* false = pulse ON (see msm_spk_ext_pa_ctrl) */
+		msm_spk_ext_pa_ctrl(pdata, false);
+		pdata->pa_is_on = 2;
 	}
 }
 #endif
@@ -1659,13 +1641,10 @@ static void *def_msm8952_wcd_mbhc_cal(void)
 		return NULL;
 
 #define S(X, Y) ((WCD_MBHC_CAL_PLUG_TYPE_PTR(msm8952_wcd_cal)->X) = (Y))
-#ifdef CONFIG_MACH_XIAOMI_C6
-	S(v_hs_max, 1600);
-#ifdef CONFIG_MACH_XIAOMI_MARKW
+#if defined(CONFIG_MACH_XIAOMI_C6) || defined(CONFIG_MACH_XIAOMI_MARKW)
 	S(v_hs_max, 1600);
 #else
 	S(v_hs_max, 1500);
-#endif
 #endif
 #undef S
 #define S(X, Y) ((WCD_MBHC_CAL_BTN_DET_PTR(msm8952_wcd_cal)->X) = (Y))
@@ -1700,7 +1679,7 @@ static void *def_msm8952_wcd_mbhc_cal(void)
 	btn_high[3] = 438;
 	btn_low[4] = 438;
 	btn_high[4] = 438;
-#if defined(CONFIG_MACH_XIAOMI_MARKW)
+#elif defined(CONFIG_MACH_XIAOMI_MARKW)
 	btn_low[0] = 25;
 	btn_high[0] = 75;
 	btn_low[1] = 200;
@@ -1722,7 +1701,6 @@ static void *def_msm8952_wcd_mbhc_cal(void)
 	btn_high[3] = 450;
 	btn_low[4] = 500;
 	btn_high[4] = 500;
-#endif
 #endif
 
 	return msm8952_wcd_cal;
