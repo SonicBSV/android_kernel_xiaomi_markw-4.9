@@ -22,6 +22,7 @@
 #include <linux/workqueue.h>
 #include <linux/delay.h>
 #include <linux/regulator/consumer.h>
+#include <linux/leds-aw2013.h>
 
 /* AW2013 registers */
 #define AW_REG_RESET        0x00
@@ -45,6 +46,7 @@
 #define AW_CFG_FADE_OUT     0x40
 
 #define AW2013_MAX_CHANNELS 3
+#define AW2013_MAX_CURRENT  3       /* x 5 mA */
 
 /*
  * Blink times. The code n in a time register stands for 130 ms * 2^n: 0.13,
@@ -103,7 +105,7 @@ struct aw2013_led {
     struct work_struct work;
 
     u8 id;              /* 0..2 */
-    u8 max_current;     /* 0..3 */
+    u8 max_current;     /* 0..3, x 5 mA */
     u8 brightness;      /* cached 0..255 */
 
     bool blinking;
@@ -125,6 +127,28 @@ struct aw2013_chip {
     int num_leds;
     struct aw2013_led *leds;
 };
+
+/* colour code of the front glass, 0 if the touch driver did not tell it */
+static u8 aw2013_panel_ink;
+
+void aw2013_set_panel_ink(u8 ink)
+{
+    aw2013_panel_ink = ink;
+}
+EXPORT_SYMBOL(aw2013_set_panel_ink);
+
+/* the stock kernel takes one step more current behind a light front glass */
+static u8 aw2013_current(struct aw2013_led *led)
+{
+    switch (aw2013_panel_ink) {
+    case AW2013_INK_WHITE:
+    case AW2013_INK_YELLOW:
+    case AW2013_INK_GOLDEN:
+        return min(led->max_current + 1, AW2013_MAX_CURRENT);
+    }
+
+    return led->max_current;
+}
 
 static int aw2013_write(struct aw2013_chip *chip, u8 reg, u8 val)
 {
@@ -275,7 +299,7 @@ static void aw2013_load_times_locked(struct aw2013_chip *chip)
 
     for (i = 0; i < chip->num_leds; i++) {
         led = &chip->leds[i];
-        aw2013_write(chip, AW_REG_LED_CFG_BASE + led->id, led->max_current);
+        aw2013_write(chip, AW_REG_LED_CFG_BASE + led->id, aw2013_current(led));
     }
 
     for (i = 0; i < chip->num_leds; i++) {
@@ -298,7 +322,7 @@ static void aw2013_apply_one_locked(struct aw2013_led *led)
     u8 cfg;
 
     /* current in low bits (0..3) */
-    cfg = led->max_current;
+    cfg = aw2013_current(led);
 
     if (aw2013_is_blinking(led))
         cfg |= (AW_CFG_BREATH | AW_CFG_FADE_IN | AW_CFG_FADE_OUT);
@@ -550,7 +574,7 @@ static int aw2013_parse_child(struct aw2013_chip *chip,
 
     tmp = 1;
     (void)of_property_read_u32(np, "aw2013,max-current", &tmp);
-    if (tmp > 3) tmp = 3;
+    if (tmp > AW2013_MAX_CURRENT) tmp = AW2013_MAX_CURRENT;
     led->max_current = (u8)tmp;
 
     led->brightness = 0;
