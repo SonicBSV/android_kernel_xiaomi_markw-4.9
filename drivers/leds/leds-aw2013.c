@@ -36,6 +36,7 @@
 /* bits */
 #define AW2013_CHIPID       0x33
 #define AW_RESET_MAGIC      0x55
+#define AW_RESET_TRIES      5
 #define AW_GCR_ENABLE       0x01
 
 /* LED_CFG bits (per channel) */
@@ -99,15 +100,38 @@ static int aw2013_write(struct aw2013_chip *chip, u8 reg, u8 val)
     return ret;
 }
 
-static int aw2013_read(struct aw2013_chip *chip, u8 reg, u8 *val)
+/*
+ * The supplies are on only while an LED is lit, so nearly every turn-on may
+ * be a cold start. Reset the chip to get known registers and, as the stock
+ * driver does, try again if it does not answer yet.
+ */
+static int aw2013_reset(struct aw2013_chip *chip)
 {
-    int ret = i2c_smbus_read_byte_data(chip->client, reg);
+    int i, ret = 0;
+
+    for (i = 0; i < AW_RESET_TRIES; i++) {
+        if (i)
+            usleep_range(10000, 11000);
+
+        ret = i2c_smbus_write_byte_data(chip->client, AW_REG_RESET,
+                                        AW_RESET_MAGIC);
+        if (ret < 0)
+            continue;
+
+        usleep_range(2000, 2500);
+
+        ret = i2c_smbus_read_byte_data(chip->client, AW_REG_RESET);
+        if (ret == AW2013_CHIPID)
+            return 0;
+    }
+
     if (ret < 0) {
-        dev_err(&chip->client->dev, "i2c read reg=0x%02x ret=%d\n", reg, ret);
+        dev_err(&chip->client->dev, "no answer after power-up: %d\n", ret);
         return ret;
     }
-    *val = (u8)ret;
-    return 0;
+
+    dev_err(&chip->client->dev, "wrong chipid 0x%02x\n", ret);
+    return -ENODEV;
 }
 
 static void aw2013_regulators_off(struct aw2013_chip *chip)
@@ -149,7 +173,9 @@ static int aw2013_power_set(struct aw2013_chip *chip, bool on)
         else
             usleep_range(2000, 2500);
 
-        ret = aw2013_write(chip, AW_REG_GLOBAL_CTRL, AW_GCR_ENABLE);
+        ret = aw2013_reset(chip);
+        if (!ret)
+            ret = aw2013_write(chip, AW_REG_GLOBAL_CTRL, AW_GCR_ENABLE);
         if (ret < 0) {
             aw2013_regulators_off(chip);
             return ret;
@@ -351,26 +377,18 @@ static const struct attribute_group aw2013_led_attr_group = {
     .attrs = aw2013_led_attrs,
 };
 
-static int aw2013_check_chipid(struct aw2013_chip *chip)
+/* a supply that is missing in the DT is fine, one that is not ready is not */
+static int aw2013_get_supply(struct aw2013_chip *chip, const char *name,
+                             struct regulator **supply)
 {
-    u8 val = 0;
-    int ret;
+    *supply = devm_regulator_get_optional(&chip->client->dev, name);
+    if (!IS_ERR(*supply))
+        return 0;
 
-    ret = aw2013_write(chip, AW_REG_RESET, AW_RESET_MAGIC);
-    if (ret < 0)
-        return ret;
+    if (PTR_ERR(*supply) == -EPROBE_DEFER)
+        return -EPROBE_DEFER;
 
-    usleep_range(2000, 2500);
-
-    ret = aw2013_read(chip, AW_REG_RESET, &val);
-    if (ret < 0)
-        return ret;
-
-    if (val != AW2013_CHIPID) {
-        dev_err(&chip->client->dev, "wrong chipid 0x%02x\n", val);
-        return -ENODEV;
-    }
-
+    *supply = NULL;
     return 0;
 }
 
@@ -467,13 +485,13 @@ static int aw2013_probe(struct i2c_client *client,
     chip->power_on_delay_us = 0;
     (void)of_property_read_u32(np, "aw2013,power-on-delay-us", &chip->power_on_delay_us);
 
-    chip->vdd = devm_regulator_get_optional(&client->dev, "vdd");
-    if (IS_ERR(chip->vdd))
-        chip->vdd = NULL;
+    ret = aw2013_get_supply(chip, "vdd", &chip->vdd);
+    if (ret)
+        return ret;
 
-    chip->vcc = devm_regulator_get_optional(&client->dev, "vcc");
-    if (IS_ERR(chip->vcc))
-        chip->vcc = NULL;
+    ret = aw2013_get_supply(chip, "vcc", &chip->vcc);
+    if (ret)
+        return ret;
 
     chip->leds = devm_kcalloc(&client->dev, num, sizeof(*chip->leds), GFP_KERNEL);
     if (!chip->leds)
@@ -486,12 +504,6 @@ static int aw2013_probe(struct i2c_client *client,
     ret = aw2013_power_set(chip, true);
     if (ret)
         return ret;
-
-    ret = aw2013_check_chipid(chip);
-    if (ret) {
-        aw2013_power_set(chip, false);
-        return ret;
-    }
 
     /* power off until used */
     aw2013_power_set(chip, false);
