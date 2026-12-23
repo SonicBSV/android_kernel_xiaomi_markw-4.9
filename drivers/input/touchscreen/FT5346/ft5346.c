@@ -29,6 +29,7 @@
 #include <linux/firmware.h>
 #include <linux/debugfs.h>
 #include <linux/input/ft5346.h>
+#include <linux/input/xiaomi_ts_utils.h>
 #include <linux/proc_fs.h>
 #include <linux/fs.h>
 #include <asm/uaccess.h>
@@ -382,6 +383,20 @@ static void ft5x06_release_all_finger(struct ft5x06_ts_data *data)
 	input_sync(data->input_dev);
 }
 
+/*
+ * The buttons are touches below the screen, Android makes keys of them with the
+ * map from gen_vkeys. While they are switched off, a finger does not count
+ * until it reaches the screen. One that slides off the screen is still
+ * followed, so swipes do not change.
+ */
+static bool ft5x06_button_disabled(struct ft5x06_ts_data *data, u32 id, u32 y)
+{
+	struct input_mt *mt = data->input_dev->mt;
+
+	return xiaomi_ts_keys_disabled() && y > data->pdata->y_max &&
+	       id < mt->num_slots && !input_mt_is_active(&mt->slots[id]);
+}
+
 static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 {
 	struct ft5x06_ts_data *data = dev_id;
@@ -458,6 +473,9 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 		/* invalid combination */
 		if (!num_touches && !status && !id)
 			break;
+
+		if (EVENT_DOWN(status) && ft5x06_button_disabled(data, id, y))
+			continue;
 
 		if (ft5x06_input_report_key(data, x, y, status)) {
 			keys++;
@@ -2945,6 +2963,7 @@ static int ft5x06_ts_probe_xiaomi(struct i2c_client *client,
 #if WT_CTP_GESTURE_SUPPORT
 	xiaomi_ts_set_gesture_on_off_callback(gesture_on_off_callback, NULL);
 #endif
+	xiaomi_ts_create_keys_disable_node();
 
 end:
 	up(&xiaomi_ts_probe_sem);

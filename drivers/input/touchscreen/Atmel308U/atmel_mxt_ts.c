@@ -26,6 +26,7 @@
 #include <linux/string.h>
 #include <linux/of_gpio.h>
 #include <linux/leds-aw2013.h>
+#include <linux/input/xiaomi_ts_utils.h>
 #include "atmel_mxt_ts.h"
 #include <linux/kernel.h>
 #include <linux/proc_fs.h>
@@ -1825,6 +1826,10 @@ static void mxt_proc_t97_messages(struct mxt_data *data, u8 *msg)
 
 	if (!input_dev)
 		return;
+
+	/* The buttons are switched off: only release what is still pressed */
+	if (xiaomi_ts_keys_disabled())
+		keystates = 0;
 
 	for (key = 0; key < pdata->config_array[index].key_num; key++) {
 		curr_state = test_bit(key, &data->keystatus);
@@ -6457,6 +6462,7 @@ static int mxt_probe_xiaomi(struct i2c_client *client,
 
 	xiaomi_ts_probed = true;
 	xiaomi_ts_set_gesture_on_off_callback(gesture_on_off_callback, i2c_get_clientdata(client));
+	xiaomi_ts_create_keys_disable_node();
 
 end:
 	up(&xiaomi_ts_probe_sem);
