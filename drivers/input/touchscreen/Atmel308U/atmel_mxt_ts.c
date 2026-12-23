@@ -4043,6 +4043,32 @@ static ssize_t mxt_update_fw_flag_store(struct device *dev,
 	return count;
 }
 
+/*
+ * Run all self tests. The chip clears the command when it is done, and leaves
+ * it there if it is not able to.
+ */
+static int mxt_run_selftest(struct mxt_data *data)
+{
+	unsigned long timeout = jiffies + msecs_to_jiffies(10000);
+	u8 selftest_cmd;
+	int error;
+
+	error = mxt_write_object(data, MXT_SPT_SELFTEST_T25, 0x01, 0xfe);
+	if (error)
+		return error;
+
+	do {
+		msleep(10);
+		error = mxt_read_object(data, MXT_SPT_SELFTEST_T25,
+					0x01, &selftest_cmd);
+		if (error || selftest_cmd == 0)
+			return error;
+	} while (time_before(jiffies, timeout));
+
+	dev_err(&data->client->dev, "The self test does not end\n");
+	return -ETIMEDOUT;
+}
+
 static ssize_t mxt_selftest_show(struct device *dev,
 	struct device_attribute *attr, char *buf)
 {
@@ -4058,22 +4084,8 @@ static ssize_t mxt_selftest_store(struct device *dev,
 {
 	struct mxt_data *data = dev_get_drvdata(dev);
 	int error;
-	u8 selftest_cmd;
 
-	/* run all selftest */
-	error = mxt_write_object(data,
-			MXT_SPT_SELFTEST_T25,
-			0x01, 0xfe);
-	if (!error) {
-		while (true) {
-			msleep(10);
-			error = mxt_read_object(data,
-					MXT_SPT_SELFTEST_T25,
-					0x01, &selftest_cmd);
-			if (error || selftest_cmd == 0)
-				break;
-		}
-	}
+	error = mxt_run_selftest(data);
 
 	return error ? : count;
 }
@@ -5567,6 +5579,11 @@ static void configure_sleep(struct mxt_data *data)
 			"Unable to register fb_notifier, err: %d\n", ret);
 	}
 }
+
+static void configure_sleep_exit(struct mxt_data *data)
+{
+	fb_unregister_client(&data->fb_notif);
+}
 #else
 static void configure_sleep(struct mxt_data *data)
 {
@@ -5574,6 +5591,8 @@ static void configure_sleep(struct mxt_data *data)
 	data->input_dev->disable = mxt_input_disable;
 	data->input_dev->enabled = true;
 }
+
+static void configure_sleep_exit(struct mxt_data *data) { }
 #endif
 
 
@@ -5938,7 +5957,6 @@ static ssize_t ctp_open_proc_read(struct file *file, char __user *buf, size_t co
 {
 	struct mxt_data *data = cmcs_data;
 	int error;
-	u8 selftest_cmd;
 	u8 result = 0;
 	char tmp[16];
 	int len;
@@ -5950,23 +5968,12 @@ static ssize_t ctp_open_proc_read(struct file *file, char __user *buf, size_t co
 
 	/* run all selftest */
 	CTP_INFO("TP Test Begin.\n");
-	error = mxt_write_object(data, MXT_SPT_SELFTEST_T25, 0x01, 0xfe);
-	if (!error) {
-		while (true) {
-			msleep(10);
-			error = mxt_read_object(data,
-					MXT_SPT_SELFTEST_T25,
-					0x01, &selftest_cmd);
-			if (error || selftest_cmd == 0) {
-				CTP_INFO("TP Test End.\n");
-				break;
-			}
-		}
-	}
+	error = mxt_run_selftest(data);
+	CTP_INFO("TP Test End.\n");
 
-	mdelay(3000);
+	msleep(3000);
 	CTP_INFO("%02X, %02X, %02X, %02X, %02X, %02X\n", data->test_result[0], data->test_result[1], data->test_result[2], data->test_result[3], data->test_result[4], data->test_result[5]);
-	if (data->test_result[0] == 0xfe) {
+	if (!error && data->test_result[0] == 0xfe) {
 		result = 1;
 	} else {
 		result = 0;
@@ -5993,11 +6000,11 @@ static void create_ctp_proc(void)
 		return;
 	}
 
-	ctp_lockdown_proc = proc_create(CTP_LOCKDOWN_INFOR_NAME, 0666, ctp_device_proc, &ctp_lockdown_procs_fops);
+	ctp_lockdown_proc = proc_create(CTP_LOCKDOWN_INFOR_NAME, 0444, ctp_device_proc, &ctp_lockdown_procs_fops);
 	if (ctp_lockdown_proc == NULL)
 		CTP_ERROR("atmel_mxt: create ctp_lockdown_proc fail\n");
 
-	ctp_open_proc = proc_create(CTP_OPEN_PROC_NAME, 0666, ctp_device_proc, &ctp_open_procs_fops);
+	ctp_open_proc = proc_create(CTP_OPEN_PROC_NAME, 0444, ctp_device_proc, &ctp_open_procs_fops);
 	if (ctp_open_proc == NULL)
 		CTP_ERROR("ft5x06: create open_proc fail\n");
 
@@ -6179,7 +6186,7 @@ static int mxt_probe(struct i2c_client *client,
 		if (error) {
 			dev_err(&client->dev, "unable to request gpio [%d]\n",
 				pdata->irq_gpio);
-			goto err_reset_gpio_req;
+			goto err_pinctrl_sleep;
 		}
 		error = gpio_direction_input(pdata->irq_gpio);
 		if (error) {
@@ -6260,8 +6267,9 @@ static int mxt_probe(struct i2c_client *client,
 	data->mem_access_attr.write = mxt_mem_access_write;
 	data->mem_access_attr.size = data->mem_size;
 
-	if (sysfs_create_bin_file(&client->dev.kobj,
-				  &data->mem_access_attr) < 0) {
+	error = sysfs_create_bin_file(&client->dev.kobj,
+				      &data->mem_access_attr);
+	if (error) {
 		dev_err(&client->dev, "Failed to create %s\n",
 			data->mem_access_attr.attr.name);
 		goto err_remove_sysfs_group;
@@ -6275,8 +6283,9 @@ static int mxt_probe(struct i2c_client *client,
 	data->self_ref_attr.write = mxt_self_ref_write;
 	data->self_ref_attr.size = MXT_REF_ATTR_SIZE;
 
-	if (sysfs_create_bin_file(&client->dev.kobj,
-				  &data->self_ref_attr) < 0) {
+	error = sysfs_create_bin_file(&client->dev.kobj,
+				      &data->self_ref_attr);
+	if (error) {
 		dev_err(&client->dev, "Failed to create %s\n",
 			data->self_ref_attr.attr.name);
 		goto err_remove_mem_access_attr;
@@ -6289,8 +6298,9 @@ static int mxt_probe(struct i2c_client *client,
 	data->mutual_ref_attr.write = mxt_mutual_ref_write;
 	data->mutual_ref_attr.size = MXT_REF_ATTR_SIZE;
 
-	if (sysfs_create_bin_file(&client->dev.kobj,
-				  &data->mutual_ref_attr) < 0) {
+	error = sysfs_create_bin_file(&client->dev.kobj,
+				      &data->mutual_ref_attr);
+	if (error) {
 		dev_err(&client->dev, "Failed to create %s\n",
 			data->mutual_ref_attr.attr.name);
 		goto err_remove_self_ref_attr;
@@ -6322,6 +6332,9 @@ err_remove_sysfs_group:
 err_free_irq:
 	free_irq(client->irq, data);
 err_free_input_device:
+	configure_sleep_exit(data);
+	cancel_delayed_work_sync(&data->calibration_delayed_work);
+	cancel_delayed_work_sync(&data->resume_delayed_work);
 	input_unregister_device(data->input_dev);
 err_free_object:
 	kfree(data->msg_buf);
@@ -6364,13 +6377,19 @@ static int mxt_remove(struct i2c_client *client)
 #ifdef TOUCH_WAKEUP_EVENT_RECORD
 	wakeup_event_record_exit();
 #endif
-	cancel_delayed_work(&data->calibration_delayed_work);
-	cancel_delayed_work(&data->resume_delayed_work);
+	configure_sleep_exit(data);
+#if CTP_PROC_INTERFACE
+	remove_proc_subtree(CTP_PARENT_PROC_NAME, NULL);
+#endif
+	debugfs_remove_recursive(debug_base);
+	debug_base = NULL;
 	sysfs_remove_bin_file(&client->dev.kobj, &data->mutual_ref_attr);
 	sysfs_remove_bin_file(&client->dev.kobj, &data->self_ref_attr);
 	sysfs_remove_bin_file(&client->dev.kobj, &data->mem_access_attr);
 	sysfs_remove_group(&client->dev.kobj, &mxt_attr_group);
 	free_irq(data->irq, data);
+	cancel_delayed_work_sync(&data->calibration_delayed_work);
+	cancel_delayed_work_sync(&data->resume_delayed_work);
 	input_unregister_device(data->input_dev);
 	i2c_set_clientdata(data->client, NULL);
 	kfree(data->msg_buf);
