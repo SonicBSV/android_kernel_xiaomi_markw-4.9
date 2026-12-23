@@ -2734,7 +2734,8 @@ static void xfrm_netlink_rcv(struct sk_buff *skb)
 static inline size_t xfrm_expire_msgsize(void)
 {
 	return NLMSG_ALIGN(sizeof(struct xfrm_user_expire))
-	       + nla_total_size(sizeof(struct xfrm_mark));
+	       + nla_total_size(sizeof(struct xfrm_mark))
+	       + nla_total_size(sizeof(u32)); /* XFRMA_IF_ID */
 }
 
 static int build_expire(struct sk_buff *skb, struct xfrm_state *x, const struct km_event *c)
@@ -2951,6 +2952,7 @@ static inline size_t xfrm_acquire_msgsize(struct xfrm_state *x,
 	       + nla_total_size(sizeof(struct xfrm_user_tmpl) * xp->xfrm_nr)
 	       + nla_total_size(sizeof(struct xfrm_mark))
 	       + nla_total_size(xfrm_user_sec_ctx_size(x->security))
+	       + nla_total_size(sizeof(u32)) /* XFRMA_IF_ID */
 	       + userpolicy_type_attrsize();
 }
 
@@ -3076,6 +3078,7 @@ static inline size_t xfrm_polexpire_msgsize(struct xfrm_policy *xp)
 	       + nla_total_size(sizeof(struct xfrm_user_tmpl) * xp->xfrm_nr)
 	       + nla_total_size(xfrm_user_sec_ctx_size(xp->security))
 	       + nla_total_size(sizeof(struct xfrm_mark))
+	       + nla_total_size(sizeof(u32)) /* XFRMA_IF_ID */
 	       + userpolicy_type_attrsize();
 }
 
@@ -3144,6 +3147,7 @@ static int xfrm_notify_policy(struct xfrm_policy *xp, int dir, const struct km_e
 	}
 	len += userpolicy_type_attrsize();
 	len += nla_total_size(sizeof(struct xfrm_mark));
+	len += nla_total_size(sizeof(u32)); /* XFRMA_IF_ID */
 	len += NLMSG_ALIGN(headlen);
 
 	skb = nlmsg_new(len, GFP_ATOMIC);
