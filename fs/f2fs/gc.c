@@ -168,7 +168,8 @@ next:
 	return 0;
 }
 
-int f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
+/* Called with gc_sbi_mutex held */
+static int __f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
 {
 	const struct sched_param param = { .sched_priority = 0 };
 	struct f2fs_gc_kthread *gc_th;
@@ -200,6 +201,7 @@ int f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
 		err = PTR_ERR(gc_th->f2fs_gc_task);
 		kvfree(gc_th);
 		sbi->gc_thread = NULL;
+		goto out;
 	}
 	sched_setscheduler(sbi->gc_thread->f2fs_gc_task, SCHED_IDLE, &param);
 	set_task_ioprio(sbi->gc_thread->f2fs_gc_task,
@@ -208,7 +210,19 @@ out:
 	return err;
 }
 
-void f2fs_stop_gc_thread(struct f2fs_sb_info *sbi)
+int f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
+{
+	int err;
+
+	mutex_lock(&gc_sbi_mutex);
+	err = __f2fs_start_gc_thread(sbi);
+	mutex_unlock(&gc_sbi_mutex);
+
+	return err;
+}
+
+/* Called with gc_sbi_mutex held */
+static void __f2fs_stop_gc_thread(struct f2fs_sb_info *sbi)
 {
 	struct f2fs_gc_kthread *gc_th = sbi->gc_thread;
 	sbi->rapid_gc = false;
@@ -218,6 +232,15 @@ void f2fs_stop_gc_thread(struct f2fs_sb_info *sbi)
 	kvfree(gc_th);
 	sbi->gc_mode = GC_NORMAL;
 	sbi->gc_thread = NULL;
+}
+
+void f2fs_stop_gc_thread(struct f2fs_sb_info *sbi)
+{
+	mutex_lock(&gc_sbi_mutex);
+	__f2fs_stop_gc_thread(sbi);
+	mutex_unlock(&gc_sbi_mutex);
+
+	rapid_gc_set_wakelock();
 }
 
 /* Trigger rapid GC when invalid block is higher than 3% */
@@ -230,13 +253,20 @@ static void f2fs_start_rapid_gc(void)
 
 	mutex_lock(&gc_sbi_mutex);
 	list_for_each_entry(sbi, &gc_sbi_list, list) {
+		/* Leave it alone while it is being remounted or unmounted */
+		if (!down_read_trylock(&sbi->sb->s_umount))
+			continue;
+		if (f2fs_readonly(sbi->sb))
+			goto next;
+
 		invalid_blocks = sbi->user_block_count -
 					written_block_count(sbi) -
 					free_user_blocks(sbi);
 		if (invalid_blocks >
 		    ((long)((sbi->user_block_count - written_block_count(sbi)) *
 			RAPID_GC_LIMIT_INVALID_BLOCK) / 100)) {
-			f2fs_start_gc_thread(sbi);
+			if (__f2fs_start_gc_thread(sbi))
+				goto next;
 			sbi->gc_thread->gc_wake = 1;
 			wake_up_interruptible_all(&sbi->gc_thread->gc_wait_queue_head);
 			wake_up_discard_thread(sbi, true);
@@ -249,6 +279,8 @@ static void f2fs_start_rapid_gc(void)
 					sbi->user_block_count,
 					written_block_count(sbi));
 		}
+next:
+		up_read(&sbi->sb->s_umount);
 	}
 	mutex_unlock(&gc_sbi_mutex);
 }
@@ -259,7 +291,7 @@ static void f2fs_stop_rapid_gc(void)
 
 	mutex_lock(&gc_sbi_mutex);
 	list_for_each_entry(sbi, &gc_sbi_list, list) {
-		f2fs_stop_gc_thread(sbi);
+		__f2fs_stop_gc_thread(sbi);
 	}
 	mutex_unlock(&gc_sbi_mutex);
 
@@ -269,14 +301,18 @@ static void f2fs_stop_rapid_gc(void)
 void f2fs_gc_sbi_list_add(struct f2fs_sb_info *sbi)
 {
 	mutex_lock(&gc_sbi_mutex);
+	mutex_lock(&gc_wakelock_mutex);
 	list_add_tail(&sbi->list, &gc_sbi_list);
+	mutex_unlock(&gc_wakelock_mutex);
 	mutex_unlock(&gc_sbi_mutex);
 }
 
 void f2fs_gc_sbi_list_del(struct f2fs_sb_info *sbi)
 {
 	mutex_lock(&gc_sbi_mutex);
+	mutex_lock(&gc_wakelock_mutex);
 	list_del(&sbi->list);
+	mutex_unlock(&gc_wakelock_mutex);
 	mutex_unlock(&gc_sbi_mutex);
 }
 
