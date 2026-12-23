@@ -744,9 +744,10 @@ static int gf_remove(struct platform_device *pdev)
     cancel_delayed_work_sync(&gf_pm_qos_work);
     pm_qos_remove_request(&gf_pm_qos_req);
 
+    /* input_unregister_device() drops the last reference */
     if (gf_dev->input) {
         input_unregister_device(gf_dev->input);
-        input_free_device(gf_dev->input);
+        gf_dev->input = NULL;
     }
 
     mutex_lock(&device_list_lock);
