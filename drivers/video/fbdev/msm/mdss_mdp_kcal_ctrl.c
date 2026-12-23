@@ -174,6 +174,10 @@ static int mdss_mdp_kcal_display_commit(void)
 	struct mdss_mdp_ctl *ctl;
 	struct mdss_data_type *mdata = mdss_mdp_get_mdata();
 
+	/* The settings are applied when the display is there and turned on */
+	if (!mdata)
+		return -ENODEV;
+
 	for (i = 0; i < mdata->nctl; i++) {
 		ctl = mdata->ctl_off + i;
 		/* pp setup requires mfd */
@@ -212,13 +216,17 @@ static void mdss_mdp_kcal_update_pcc(struct kcal_lut_data *lut_data)
 	pcc_config.g.g = lut_data->green * PCC_ADJ;
 	pcc_config.b.b = lut_data->blue * PCC_ADJ;
 
-	payload = kzalloc(sizeof(struct mdp_pcc_data_v1_7),GFP_USER);
+	if (!mdss_mdp_kcal_store_fb0_ctl())
+		return;
+
+	payload = kzalloc(sizeof(struct mdp_pcc_data_v1_7), GFP_KERNEL);
+	if (!payload)
+		return;
 	payload->r.r = pcc_config.r.r;
 	payload->g.g = pcc_config.g.g;
 	payload->b.b = pcc_config.b.b;
 	pcc_config.cfg_payload = payload;
 
-	if (!mdss_mdp_kcal_store_fb0_ctl()) return;
 	mdss_mdp_pcc_config(fb0_ctl->mfd, &pcc_config, &copyback);
 	kfree(payload);
 }
@@ -269,7 +277,9 @@ static void mdss_mdp_kcal_update_pa(struct kcal_lut_data *lut_data)
 		pa_v2_config.pa_v2_data.global_cont_adj = lut_data->cont;
 		pa_v2_config.flags = pa_v2_config.pa_v2_data.flags;
 
-		payload = kzalloc(sizeof(struct mdp_pa_data_v1_7),GFP_USER);
+		payload = kzalloc(sizeof(struct mdp_pa_data_v1_7), GFP_KERNEL);
+		if (!payload)
+			return;
 		payload->mode = pa_v2_config.flags;
 		payload->global_hue_adj = lut_data->hue;
 		payload->global_sat_adj = lut_data->sat;
@@ -301,7 +311,9 @@ static void mdss_mdp_kcal_update_igc(struct kcal_lut_data *lut_data)
 	igc_config.c0_c1_data = &igc_Table_Inverted[0];
 	igc_config.c2_data = &igc_Table_RGB[0];
 
-	payload = kzalloc(sizeof(struct mdp_igc_lut_data_v1_7),GFP_USER);
+	payload = kzalloc(sizeof(struct mdp_igc_lut_data_v1_7), GFP_KERNEL);
+	if (!payload)
+		return;
 	payload->len = IGC_LUT_ENTRIES;
 	payload->c0_c1_data = &igc_Table_Inverted[0];
 	payload->c2_data = &igc_Table_RGB[0];
