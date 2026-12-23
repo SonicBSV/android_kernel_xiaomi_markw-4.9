@@ -30,6 +30,7 @@
 #include "atmel_mxt_ts.h"
 #include <linux/kernel.h>
 #include <linux/proc_fs.h>
+#include <linux/uaccess.h>
 #ifdef CONFIG_FB
 #include <linux/notifier.h>
 #include <linux/fb.h>
@@ -5632,9 +5633,16 @@ static ssize_t mxt_debugfs_object_store(struct file *file,
 	struct seq_file *m = file->private_data;
 	struct mxt_data *data = m->private;
 	u8 type, offset, val;
+	char kbuf[32];
 	int error;
 
-	if (sscanf(buf, "%hhu:%hhu=%hhx", &type, &offset, &val) == 3) {
+	if (count >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, buf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+
+	if (sscanf(kbuf, "%hhu:%hhu=%hhx", &type, &offset, &val) == 3) {
 		error = mxt_write_object(data, type, offset, val);
 		if (error)
 			count = error;
@@ -5911,16 +5919,14 @@ static int mxt_parse_dt(struct device *dev, struct mxt_platform_data *pdata)
 #if CTP_PROC_INTERFACE
 static ssize_t ctp_lockdown_proc_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
 {
-	char *ptr = buf;
-	if (*ppos) {
-		CTP_INFO("tp test again return\n");
-		return 0;
-	}
-	*ppos += count;
+	char tmp[2 * MXT_LOCKDOWN_SIZE + 2];
+	int len;
 
-	return  sprintf(ptr, "%02X%02X%02X%02X%02X%02X%02X%02X\n",
+	len = scnprintf(tmp, sizeof(tmp), "%02X%02X%02X%02X%02X%02X%02X%02X\n",
 				lockdown_info[0], lockdown_info[1], lockdown_info[2], lockdown_info[3],
 				lockdown_info[4], lockdown_info[5], lockdown_info[6], lockdown_info[7]);
+
+	return simple_read_from_buffer(buf, count, ppos, tmp, len);
 }
 
 static ssize_t ctp_lockdown_proc_write(struct file *filp, const char __user *userbuf, size_t count, loff_t *ppos)
@@ -5934,12 +5940,13 @@ static ssize_t ctp_open_proc_read(struct file *file, char __user *buf, size_t co
 	int error;
 	u8 selftest_cmd;
 	u8 result = 0;
-	char *ptr = buf;
+	char tmp[16];
+	int len;
+
 	if (*ppos) {
 		CTP_INFO("tp test again return\n");
 		return 0;
 	}
-	*ppos += count;
 
 	/* run all selftest */
 	CTP_INFO("TP Test Begin.\n");
@@ -5965,7 +5972,9 @@ static ssize_t ctp_open_proc_read(struct file *file, char __user *buf, size_t co
 		result = 0;
 	}
 
-	return  sprintf(ptr, "result=%d\n", result);
+	len = scnprintf(tmp, sizeof(tmp), "result=%d\n", result);
+
+	return simple_read_from_buffer(buf, count, ppos, tmp, len);
 }
 static ssize_t ctp_open_proc_write(struct file *filp, const char __user *userbuf, size_t count, loff_t *ppos)
 {

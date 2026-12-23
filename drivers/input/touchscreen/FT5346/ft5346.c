@@ -2235,7 +2235,7 @@ static int ft5x0x_i2c_Write(struct i2c_client *client, char *writebuf, int write
 static ssize_t ft5x0x_debug_write(struct file *filp, const char __user *buff, size_t len, loff_t *ppos)
 {
 	struct i2c_client *client = update_client;
-	unsigned char writebuf[FTS_PACKET_LENGTH];
+	unsigned char writebuf[FTS_PACKET_LENGTH] = { 0 };
 	int buflen = len;
 	int writelen = 0;
 	int ret = 0;
@@ -2243,7 +2243,11 @@ static ssize_t ft5x0x_debug_write(struct file *filp, const char __user *buff, si
 	if (*ppos)
 		return -EPERM;
 
-	if (copy_from_user(&writebuf, buff, buflen)) {
+	/* The mode byte is a must, a file name after it needs a 0 at its end */
+	if (!len || len >= sizeof(writebuf))
+		return -EINVAL;
+
+	if (copy_from_user(writebuf, buff, len)) {
 		dev_err(&client->dev, "%s:copy from user error\n", __func__);
 		return -EFAULT;
 	}
@@ -2309,7 +2313,7 @@ static ssize_t ft5x0x_debug_read(struct file *file, char __user *user_buf, size_
 	u8 regvalue = 0x00, regaddr = 0x00;
 
 	if (*ppos)
-		return -EPERM;
+		return 0;
 
 	switch (proc_operate_mode) {
 	case PROC_UPGRADE:
@@ -2336,9 +2340,8 @@ static ssize_t ft5x0x_debug_read(struct file *file, char __user *user_buf, size_
 		break;
 	}
 
-	memcpy(user_buf, debug_read_buf, num_read_chars);
-	*ppos += num_read_chars;
-	return num_read_chars;
+	return simple_read_from_buffer(user_buf, count, ppos,
+				       debug_read_buf, num_read_chars);
 }
 
 static const struct file_operations ctp_apk_proc_fops = {
