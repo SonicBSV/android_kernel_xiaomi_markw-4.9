@@ -5979,6 +5979,7 @@ static int smbchg_usb_set_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 	case POWER_SUPPLY_PROP_SDP_CURRENT_MAX:
 		smbchg_set_sdp_current(chip, val->intval / 1000);
+		break;
 	default:
 		return -EINVAL;
 	}
