@@ -229,7 +229,8 @@ static inline void msm_pm_qos_add_request(void)
 static void msm_pm_qos_remove_request(void)
 {
 	pr_info("%s: remove request\n", __func__);
-	pm_qos_remove_request(&msm_v4l2_pm_qos_request);
+	if (pm_qos_request_active(&msm_v4l2_pm_qos_request))
+		pm_qos_remove_request(&msm_v4l2_pm_qos_request);
 }
 
 void msm_pm_qos_update_request(int val)

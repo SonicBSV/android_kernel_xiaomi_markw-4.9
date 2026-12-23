@@ -507,6 +507,8 @@ int mdss_livedisplay_parse_dt(struct device_node *np, struct mdss_panel_info *pi
 		return -ENODEV;
 
 	mlc = kzalloc(sizeof(struct mdss_livedisplay_ctx), GFP_KERNEL);
+	if (!mlc)
+		return -ENOMEM;
 	mutex_init(&mlc->lock);
 
 	link_state = of_get_property(np, "cm,mdss-livedisplay-command-state", NULL);
