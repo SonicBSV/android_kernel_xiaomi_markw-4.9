@@ -5687,8 +5687,11 @@ static const struct file_operations mxt_object_fops = {
 static void mxt_debugfs_init(struct mxt_data *data)
 {
 	debug_base = debugfs_create_dir(MXT_DEBUGFS_DIR, NULL);
-	if (IS_ERR_OR_NULL(debug_base))
+	if (IS_ERR_OR_NULL(debug_base)) {
 		dev_err(&data->client->dev, "atmel_mxt_ts: Failed to create debugfs dir\n");
+		debug_base = NULL;
+		return;
+	}
 	if (IS_ERR_OR_NULL(debugfs_create_file(MXT_DEBUGFS_FILE,
 					       0444,
 					       debug_base,
@@ -5696,6 +5699,7 @@ static void mxt_debugfs_init(struct mxt_data *data)
 					       &mxt_object_fops))) {
 		dev_err(&data->client->dev, "atmel_mxt_ts: Failed to create object file\n");
 		debugfs_remove_recursive(debug_base);
+		debug_base = NULL;	/* mxt_remove() removes it as well */
 	}
 }
 
