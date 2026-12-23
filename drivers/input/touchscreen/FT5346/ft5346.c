@@ -1866,11 +1866,15 @@ static int fts_ctpm_fw_upgrade_with_app_file(char *firmware_name)
 	int fwsize = ft5x0x_GetFirmwareSize(firmware_name);
 
 	CTP_DEBUG("enter fw_upgrade_with_app_file");
-	if (fwsize <= 0) {
+	/* The last 8 bytes hold the checksum */
+	if (fwsize < 8) {
 		CTP_ERROR("%s ERROR:Get firmware size failed\n", __FUNCTION__);
 		return -EPERM;
 	}
-	pbt_buf = (unsigned char *) kmalloc(fwsize+1, GFP_ATOMIC);
+	/* Zeroed, so that a file that cannot be read fails the check below */
+	pbt_buf = kzalloc(fwsize + 1, GFP_KERNEL);
+	if (!pbt_buf)
+		return -ENOMEM;
 	if (ft5x0x_ReadFirmware(firmware_name, pbt_buf)) {
 		CTP_ERROR("%s() - ERROR: request_firmware failed\n", __FUNCTION__);
 		kfree(pbt_buf);
@@ -1883,7 +1887,8 @@ static int fts_ctpm_fw_upgrade_with_app_file(char *firmware_name)
 		|| (pbt_buf[fwsize - 3] ^ pbt_buf[fwsize - 4]) != 0xFF) {
 		CTP_ERROR("the update file is not correct, please check\n");
 	CTP_ERROR("checksum is %2x,%2x,%2x,%2x,%2x,%2x", pbt_buf[fwsize - 8], pbt_buf[fwsize - 6], pbt_buf[fwsize - 7], pbt_buf[fwsize - 5], pbt_buf[fwsize - 3], pbt_buf[fwsize - 4]);
-	return -EPERM;
+		kfree(pbt_buf);
+		return -EPERM;
 	}
 	/*call the upgrade function*/
 	i_ret =  ft5x06_fw_upgrade_start(update_client, pbt_buf, fwsize);
