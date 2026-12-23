@@ -1922,13 +1922,14 @@ static ssize_t ft5x0x_fwupgradeapp_store(struct device *dev,
 	struct i2c_client *client = container_of(dev, struct i2c_client, dev);
 
 	char fwname[128];
-	memset(fwname, 0, sizeof(fwname));
-	sprintf(fwname, "%s", buf);
-	fwname[count-1] = '\0';
+
+	if (count >= sizeof(fwname))
+		return -EINVAL;
+	strlcpy(fwname, buf, sizeof(fwname));
 
 	disable_irq(client->irq);
 
-	fts_ctpm_fw_upgrade_with_app_file(fwname);
+	fts_ctpm_fw_upgrade_with_app_file(strim(fwname));
 
 	enable_irq(client->irq);
 
@@ -2358,7 +2359,7 @@ static const struct file_operations ctp_apk_proc_fops = {
 
 static int ft5x0x_create_apk_debug_channel(struct i2c_client *client)
 {
-	ft5x0x_proc_entry = proc_create(PROC_NAME, 0666, NULL, &ctp_apk_proc_fops);
+	ft5x0x_proc_entry = proc_create(PROC_NAME, 0600, NULL, &ctp_apk_proc_fops);
 	if (NULL == ft5x0x_proc_entry) {
 		dev_err(&client->dev, "Couldn't create proc entry!\n");
 		return -ENOMEM;
@@ -2567,9 +2568,8 @@ static int ft5x06_ts_probe(struct i2c_client *client,
 	data->tch_data_len = FT_TCH_LEN(pdata->num_max_touches);
 	data->tch_data = devm_kzalloc(&client->dev,
 		data->tch_data_len, GFP_KERNEL);
-	if (!data) {
+	if (!data->tch_data)
 		return -ENOMEM;
-	}
 
 	data->client = client;
 	data->pdata = pdata;
