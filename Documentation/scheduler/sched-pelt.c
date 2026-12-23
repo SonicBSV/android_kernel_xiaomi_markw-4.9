@@ -30,12 +30,13 @@ void calc_runnable_avg_yN_inv(const int halflife)
 	printf("\n};\n\n");
 }
 
-int sum = 1024;
+int sum;
 
 void calc_runnable_avg_yN_sum(const int halflife)
 {
 	int i;
 
+	sum = 1024;
 	printf("static const u32 runnable_avg_yN_sum[] = {\n\t    0,");
 	for (i = 1; i <= halflife; i++) {
 		if (i == 1)
@@ -51,14 +52,16 @@ void calc_runnable_avg_yN_sum(const int halflife)
 	printf("\n};\n\n");
 }
 
-int n = -1;
+int n;
 /* first period */
-long max = 1024;
+long max;
 
 void calc_converged_max(const int halflife)
 {
 	long last = 0, y_inv = ((1UL<<32)-1)*y;
 
+	n = -1;
+	max = 1024;
 	for (; ; n++) {
 		if (n > -1)
 			max = ((max*y_inv)>>SHIFT) + 1024;
@@ -78,11 +81,12 @@ void calc_converged_max(const int halflife)
 	printf("#define LOAD_AVG_MAX_N %d\n\n", n);
 }
 
-void calc_accumulated_sum_32(const int halflife)
+void calc_accumulated_sum(const int halflife)
 {
 	int i, x = sum;
 
-	printf("static const u32 __accumulated_sum_N32[] = {\n\t     0,");
+	printf("/* \\Sum 1024 * y^i for i = 1 .. k * %d */\n", halflife);
+	printf("static const u32 __accumulated_sum_N[] = {\n\t     0,");
 	for (i = 1; i <= n/halflife+1; i++) {
 		if (i > 1)
 			x = x/2 + sum;
@@ -108,11 +112,11 @@ void main(void)
 
 		y = pow(0.5, 1/(double)halflife);
 
-		printf("#if CONFIG_PELT_UTIL_HALFLIFE_%d\n", halflife);
+		printf("#ifdef CONFIG_PELT_UTIL_HALFLIFE_%d\n", halflife);
 		calc_runnable_avg_yN_inv(halflife);
 		calc_runnable_avg_yN_sum(halflife);
 		calc_converged_max(halflife);
-		calc_accumulated_sum_32(halflife);
+		calc_accumulated_sum(halflife);
 		printf("#endif\n\n");
 	}
 }
