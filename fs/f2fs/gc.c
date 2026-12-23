@@ -57,6 +57,7 @@ static int gc_thread_func(void *data)
 	struct f2fs_gc_kthread *gc_th = sbi->gc_thread;
 	wait_queue_head_t *wq = &sbi->gc_thread->gc_wait_queue_head;
 	unsigned int wait_ms = gc_th->min_sleep_time;
+	bool sync;
 
 	set_freezable();
 	do {
@@ -145,8 +146,10 @@ static int gc_thread_func(void *data)
 do_gc:
 		stat_inc_bggc_count(sbi->stat_info);
 
+		sync = sbi->rapid_gc || test_opt(sbi, FORCE_FG_GC);
+
 		/* if return value is not zero, no victim was selected */
-		if (f2fs_gc(sbi, sbi->rapid_gc || test_opt(sbi, FORCE_FG_GC), true, NULL_SEGNO)) {
+		if (f2fs_gc(sbi, sync, true, NULL_SEGNO)) {
 			wait_ms = gc_th->no_gc_sleep_time;
 			sbi->rapid_gc = false;
 			rapid_gc_set_wakelock();
@@ -154,6 +157,18 @@ do_gc:
 			f2fs_info(sbi,
 				"No more rapid GC victim found, "
 				"sleeping for %u ms", wait_ms);
+		}
+
+		/*
+		 * GC itself leaves dirty pages behind. Write them now, so that
+		 * the next rounds find more victims. Only this thread may do
+		 * that: f2fs_gc() is also called by the writeback worker, which
+		 * would wait for itself.
+		 */
+		if (sync && down_read_trylock(&sbi->sb->s_umount)) {
+			writeback_inodes_sb(sbi->sb, WB_REASON_SYNC);
+			sync_inodes_sb(sbi->sb);
+			up_read(&sbi->sb->s_umount);
 		}
 
 		trace_f2fs_background_gc(sbi->sb, wait_ms,
@@ -1603,12 +1618,6 @@ stop:
 
 	if (sync && !ret)
 		ret = sec_freed ? 0 : -EAGAIN;
-
-	if (gc_type == FG_GC && down_read_trylock(&sb->s_umount)) {
-		writeback_inodes_sb(sb, WB_REASON_SYNC);
-		sync_inodes_sb(sb);
-		up_read(&sb->s_umount);
-	}
 
 	return ret;
 }
