@@ -742,6 +742,7 @@ static int thermal_zone_device_clear(struct thermal_zone_device *tz)
 
 	ret = tz->ops->set_mode(tz, THERMAL_DEVICE_DISABLED);
 	mutex_lock(&tz->lock);
+	tz->passive = 0;
 	thermal_zone_device_init(tz);
 	list_for_each_entry(pos, &tz->thermal_instances, tz_node) {
 		pos->target = THERMAL_NO_TARGET;
