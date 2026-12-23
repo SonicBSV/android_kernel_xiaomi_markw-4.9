@@ -1,4 +1,4 @@
-CONFIG_LOCALVERSION="-Prototype-v7-Re-based"
+CONFIG_LOCALVERSION="-Prototype-v9-LTS"
 # CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_FHANDLE is not set
 # СТАБИЛЬНОСТЬ: Возвращен аудит безопасности (критично для старта SELinux в Android 15)
