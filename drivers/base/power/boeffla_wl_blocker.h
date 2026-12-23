@@ -19,5 +19,6 @@
 #define LIST_WL_DEFAULT			"IPA_WS;IPA_RM12;NETLINK;netmgr_wl;qcom_rx_wakelock;[timerfd];wcnss_filter_lock;wlan;wlan_extscan_wl;wlan_ipa;wlan_pno_wl;wlan_wow_wl"
 
 #define LENGTH_LIST_WL			255
-#define LENGTH_LIST_WL_DEFAULT		125
-#define LENGTH_LIST_WL_SEARCH		LENGTH_LIST_WL + LENGTH_LIST_WL_DEFAULT + 5
+/* must have room for LIST_WL_DEFAULT, see boeffla_wl_blocker_init() */
+#define LENGTH_LIST_WL_DEFAULT		255
+#define LENGTH_LIST_WL_SEARCH		(LENGTH_LIST_WL + LENGTH_LIST_WL_DEFAULT + 5)
