@@ -384,39 +384,40 @@ static int help(struct sk_buff *skb, unsigned int protoff,
 			goto out;
 		}
 
-               /* Skip any whitespace */
-               while (data < data_limit - 10) {
-                   if (*data == ' ' || *data == '\r' || *data == '\n')
-                       data++;
-                   else
-                   break;
-               }
+		data = ib_ptr;
 
-               /* strlen("PRIVMSG x ")=10 */
-               if (data < data_limit - 10) {
-                   if (strncasecmp("PRIVMSG ", data, 8))
-                       goto out;
-                   data += 8;
-               }
+		/* Skip any whitespace */
+		while (data < data_limit - 10) {
+			if (*data == ' ' || *data == '\r' || *data == '\n')
+				data++;
+			else
+				break;
+		}
 
-               /* strlen(" :\1DCC SENT t AAAAAAAA P\1\n")=26
-                * 7+MINMATCHLEN+strlen("t AAAAAAAA P\1\n")=26
-                */
-                while (data < data_limit - (21 + MINMATCHLEN)) {
-                    /* Find first " :", the start of message */
-                    if (memcmp(data, " :", 2)) {
-                        data++;
-                        continue;
-                }
-                data += 2;
+		/* strlen("PRIVMSG x ")=10 */
+		if (data < data_limit - 10) {
+			if (strncasecmp("PRIVMSG ", data, 8))
+				goto out;
+			data += 8;
+		}
 
-                /* then check that place only for the DCC command */
-                if (memcmp(data, "\1DCC ", 5))
-                    goto out;
-                data += 5;
-			/* we have at least (21+MINMATCHLEN)-(2+5) bytes valid data left
-			 *bytes valid data left
-			 */
+		/* strlen(" :\1DCC SENT t AAAAAAAA P\1\n")=26
+		 * 7+MINMATCHLEN+strlen("t AAAAAAAA P\1\n")=26
+		 */
+		while (data < data_limit - (21 + MINMATCHLEN)) {
+			/* Find first " :", the start of message */
+			if (memcmp(data, " :", 2)) {
+				data++;
+				continue;
+			}
+			data += 2;
+
+			/* then check that place only for the DCC command */
+			if (memcmp(data, "\1DCC ", 5))
+				goto out;
+			data += 5;
+			/* we have at least (21+MINMATCHLEN)-(2+5)
+			 * bytes valid data left */
 			iph = ip_hdr(skb);
 			pr_debug("DCC found in master %pI4:%u %pI4:%u\n",
 				 &iph->saddr, ntohs(th->source),
@@ -432,9 +433,8 @@ static int help(struct sk_buff *skb, unsigned int protoff,
 				pr_debug("DCC %s detected\n", dccprotos[i]);
 
 				/* we have at least
-				 * (21+MINMATCHLEN)-7-dccprotos[i].matchlen bytes valid
-				 * data left (== 14/13 bytes) 
-				 */
+				 * (21+MINMATCHLEN)-7-dccprotos[i].matchlen
+				 * bytes valid data left (== 14/13 bytes) */
 				if (parse_dcc(data, data_limit, &dcc_ip,
 					      &dcc_port, &addr_beg_p,
 					      &addr_end_p)) {
