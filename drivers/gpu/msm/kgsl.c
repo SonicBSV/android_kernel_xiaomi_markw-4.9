@@ -2370,6 +2370,12 @@ static int kgsl_setup_useraddr(struct kgsl_device *device,
 {
 	int ret;
 
+	/*
+	 * The heap of a 64 bit process may have a tag in the top byte of its
+	 * addresses. Neither find_vma() nor the GPU would know what it means.
+	 */
+	hostptr = untagged_addr(hostptr);
+
 	if (hostptr == 0 || !IS_ALIGNED(hostptr, PAGE_SIZE))
 		return -EINVAL;
 
