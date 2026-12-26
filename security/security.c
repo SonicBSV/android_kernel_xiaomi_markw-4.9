@@ -934,6 +934,13 @@ void security_transfer_creds(struct cred *new, const struct cred *old)
 	call_void_hook(cred_transfer, new, old);
 }
 
+void security_cred_getsecid(const struct cred *c, u32 *secid)
+{
+	*secid = 0;
+	call_void_hook(cred_getsecid, c, secid);
+}
+EXPORT_SYMBOL(security_cred_getsecid);
+
 int security_kernel_act_as(struct cred *new, u32 secid)
 {
 	return call_int_hook(kernel_act_as, 0, new, secid);
@@ -1810,6 +1817,8 @@ struct security_hook_heads security_hook_heads __lsm_ro_after_init = {
 	.cred_prepare =	LIST_HEAD_INIT(security_hook_heads.cred_prepare),
 	.cred_transfer =
 		LIST_HEAD_INIT(security_hook_heads.cred_transfer),
+	.cred_getsecid =
+		LIST_HEAD_INIT(security_hook_heads.cred_getsecid),
 	.kernel_act_as =
 		LIST_HEAD_INIT(security_hook_heads.kernel_act_as),
 	.kernel_create_files_as =

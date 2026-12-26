@@ -53,8 +53,9 @@ void sendnlmsg(char *message)
     NETLINK_CB(skb).portid = 0;
     NETLINK_CB(skb).dst_group = 0;
 
+    /* в user space уходит весь буфер, а не только сообщение */
+    memset(NLMSG_DATA(nlh), 0, MAX_MSGSIZE);
     memcpy(NLMSG_DATA(nlh), message, slen);
-    ((char *)NLMSG_DATA(nlh))[slen] = '\0';
 
     netlink_unicast(nl_sk, skb, pid, MSG_DONTWAIT);
 

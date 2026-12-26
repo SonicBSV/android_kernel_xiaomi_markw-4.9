@@ -1588,6 +1588,11 @@ void sk_common_release(struct sock *sk);
 /* Initialise core socket variables */
 void sock_init_data(struct socket *sock, struct sock *sk);
 
+/* Initialise core socket variables using an explicit uid, for a struct socket
+ * that is not embedded in a struct socket_alloc.
+ */
+void sock_init_data_uid(struct socket *sock, struct sock *sk, kuid_t uid);
+
 /*
  * Socket reference counting postulates.
  *

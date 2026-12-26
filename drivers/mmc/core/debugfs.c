@@ -664,21 +664,20 @@ static int mmc_wr_pack_stats_open(struct inode *inode, struct file *filp)
 }
 
 #define TEMP_BUF_SIZE 256
+#define WR_PACK_STATS_SIZE SZ_16K
 static ssize_t mmc_wr_pack_stats_read(struct file *filp, char __user *ubuf,
 				size_t cnt, loff_t *ppos)
 {
 	struct mmc_card *card = filp->private_data;
 	struct mmc_wr_pack_stats *pack_stats;
-	int i, ret = 0;
+	int i;
 	int max_num_of_packed_reqs = 0;
 	char *temp_buf, *temp_ubuf;
-	size_t tubuf_cnt = 0;
+	const size_t tubuf_cnt = WR_PACK_STATS_SIZE;
+	ssize_t ret = 0;
 
 	if (!card)
-		return cnt;
-
-	if (!access_ok(VERIFY_WRITE, ubuf, cnt))
-		return cnt;
+		return 0;
 
 	if (!card->wr_pack_stats.print_in_read)
 		return 0;
@@ -698,14 +697,9 @@ static ssize_t mmc_wr_pack_stats_read(struct file *filp, char __user *ubuf,
 
 	max_num_of_packed_reqs = card->ext_csd.max_packed_writes;
 
-	if (cnt <= (strlen_user(ubuf) + 1))
-		goto exit;
-
 	temp_buf = kzalloc(TEMP_BUF_SIZE, GFP_KERNEL);
 	if (!temp_buf)
 		goto exit;
-
-	tubuf_cnt = cnt - strlen_user(ubuf) - 1;
 
 	temp_ubuf = kzalloc(tubuf_cnt, GFP_KERNEL);
 	if (!temp_ubuf)
@@ -803,31 +797,27 @@ static ssize_t mmc_wr_pack_stats_read(struct file *filp, char __user *ubuf,
 			pack_stats->pack_stop_reason[FUA]);
 		strlcat(temp_ubuf, temp_buf, tubuf_cnt);
 	}
-	if (strlen_user(ubuf) < cnt - strlen(temp_ubuf))
-		ret = copy_to_user((ubuf + strlen_user(ubuf)),
-				temp_ubuf, tubuf_cnt);
-	else
-		ret = -EFAULT;
-	if (ret)
-		pr_err("%s: %s: Copy to userspace failed: %s\n",
-				mmc_hostname(card->host), __func__, ubuf);
 
 	spin_unlock(&pack_stats->lock);
+
+	pr_info("%s", temp_ubuf);
+
+	ret = min(cnt, strlen(temp_ubuf));
+	if (copy_to_user(ubuf, temp_ubuf, ret)) {
+		pr_err("%s: %s: Copy to userspace failed\n",
+				mmc_hostname(card->host), __func__);
+		ret = -EFAULT;
+	}
 
 	kfree(temp_ubuf);
 
 cleanup:
 	kfree(temp_buf);
 
-	pr_info("%s", ubuf);
-
 exit:
-	if (card->wr_pack_stats.print_in_read == 1) {
-		card->wr_pack_stats.print_in_read = 0;
-		return strnlen(ubuf, cnt);
-	}
+	card->wr_pack_stats.print_in_read = 0;
 
-	return 0;
+	return ret;
 }
 
 static ssize_t mmc_wr_pack_stats_write(struct file *filp,
@@ -835,15 +825,15 @@ static ssize_t mmc_wr_pack_stats_write(struct file *filp,
 				       loff_t *ppos)
 {
 	struct mmc_card *card = filp->private_data;
-	int value;
+	int value, ret;
 
 	if (!card)
 		return cnt;
 
-	if (!access_ok(VERIFY_READ, ubuf, cnt))
-		return cnt;
+	ret = kstrtoint_from_user(ubuf, cnt, 0, &value);
+	if (ret)
+		return ret;
 
-	sscanf(ubuf, "%d", &value);
 	if (value) {
 		mmc_blk_init_packed_statistics(card);
 	} else {

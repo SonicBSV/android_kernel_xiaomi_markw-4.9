@@ -293,7 +293,7 @@ retry_lookup:
 	if (err == -ENOENT) {
 		struct file *file;
 		const struct cred *cred = current_cred();
-		char name_onstack[PATH_MAX] __aligned(sizeof(long));
+		char name_onstack[NAME_MAX + 1] __aligned(sizeof(long));
 
 		struct sdcardfs_name_data buffer = {
 			.ctx.actor = sdcardfs_name_match,

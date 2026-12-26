@@ -25,7 +25,8 @@
 DEFINE_MSM_MUTEX(msm_flash_mutex);
 
 static struct v4l2_file_operations msm_flash_v4l2_subdev_fops;
-static struct led_trigger *torch_trigger;
+static struct led_trigger *torch_trigger[MAX_LED_TRIGGERS];
+static struct msm_flash_ctrl_t *flash_ctrl_wt;
 
 static const struct of_device_id msm_flash_i2c_dt_match[] = {
 	{.compatible = "qcom,camera-flash"},
@@ -75,15 +76,7 @@ static struct msm_camera_i2c_fn_t msm_sensor_cci_func_tbl = {
 };
 
 void msm_torch_brightness_set(struct led_classdev *led_cdev,
-				enum led_brightness value)
-{
-	if (!torch_trigger) {
-		pr_err("No torch trigger found, can't set brightness\n");
-		return;
-	}
-
-	led_trigger_event(torch_trigger, value);
-};
+					enum led_brightness value);
 
 static struct led_classdev msm_torch_led[MAX_LED_TRIGGERS] = {
 	{
@@ -103,6 +96,23 @@ static struct led_classdev msm_torch_led[MAX_LED_TRIGGERS] = {
 	},
 };
 
+void msm_torch_brightness_set(struct led_classdev *led_cdev,
+					enum led_brightness value)
+{
+	int i;
+
+	for (i = 0; i < MAX_LED_TRIGGERS; i++)
+		if (led_cdev == &msm_torch_led[i])
+			break;
+
+	if (i == MAX_LED_TRIGGERS || !torch_trigger[i]) {
+		pr_err("No torch trigger found, can't set brightness\n");
+		return;
+	}
+
+	led_trigger_event(torch_trigger[i], value);
+};
+
 static int32_t msm_torch_create_classdev(struct platform_device *pdev,
 				void *data)
 {
@@ -118,7 +128,7 @@ static int32_t msm_torch_create_classdev(struct platform_device *pdev,
 
 	for (i = 0; i < fctrl->torch_num_sources; i++) {
 		if (fctrl->torch_trigger[i]) {
-			torch_trigger = fctrl->torch_trigger[i];
+			torch_trigger[i] = fctrl->torch_trigger[i];
 			CDBG("%s:%d msm_torch_brightness_set for torch %d",
 				__func__, __LINE__, i);
 			msm_torch_brightness_set(&msm_torch_led[i],
@@ -613,6 +623,29 @@ static int32_t msm_flash_low(
 	if (flash_ctrl->switch_trigger)
 		led_trigger_event(flash_ctrl->switch_trigger, 1);
 	CDBG("Exit\n");
+	return 0;
+}
+
+/*
+ * The PMI8950 "flashlight" LED is a userspace torch alias, not a third
+ * camera source.  Drive every torch source listed by the active DTS; the
+ * old stock loop stopped one source early because it had a third source.
+ */
+int32_t wt_flash_flashlight(bool boolean)
+{
+	uint32_t curr = boolean ? 100 : 0;
+	int32_t i;
+
+	if (!flash_ctrl_wt)
+		return -ENODEV;
+
+	for (i = 0; i < flash_ctrl_wt->torch_num_sources; i++) {
+		if (flash_ctrl_wt->torch_trigger[i])
+			led_trigger_event(flash_ctrl_wt->torch_trigger[i], curr);
+	}
+	if (flash_ctrl_wt->switch_trigger)
+		led_trigger_event(flash_ctrl_wt->switch_trigger, boolean ? 1 : 0);
+
 	return 0;
 }
 
@@ -1264,6 +1297,9 @@ static int32_t msm_flash_platform_probe(struct platform_device *pdev)
 
 	if (flash_ctrl->flash_driver_type == FLASH_DRIVER_PMIC)
 		rc = msm_torch_create_classdev(pdev, flash_ctrl);
+
+	if (!rc)
+		flash_ctrl_wt = flash_ctrl;
 
 	CDBG("probe success\n");
 	return rc;

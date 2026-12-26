@@ -356,6 +356,7 @@ enum wake_reason {
 #define ESR_PULSE_FCC_VOTER	"ESR_PULSE_FCC_VOTER"
 #define BATT_TYPE_FCC_VOTER	"BATT_TYPE_FCC_VOTER"
 #define RESTRICTED_CHG_FCC_VOTER	"RESTRICTED_CHG_FCC_VOTER"
+#define JEITA_SOFT_FCC_VOTER	"JEITA_SOFT_FCC_VOTER"
 
 /* ICL VOTERS */
 #define PSY_ICL_VOTER		"PSY_ICL_VOTER"
@@ -1066,7 +1067,7 @@ static int get_prop_batt_capacity(struct smbchg_chip *chip)
 		pr_smb(PR_STATUS, "Couldn't get capacity rc = %d\n", rc);
 		capacity = DEFAULT_BATT_CAPACITY;
 	}
-	pr_err("capacity = %d\n", capacity);
+	pr_smb(PR_MISC, "capacity = %d\n", capacity);
 	return capacity;
 }
 #define DEFAULT_BATT_TEMP		200
@@ -1079,14 +1080,10 @@ static int get_prop_batt_temp(struct smbchg_chip *chip)
 		pr_smb(PR_STATUS, "Couldn't get temperature rc = %d\n", rc);
 		temp = DEFAULT_BATT_TEMP;
 	}
-	if (temp < 0) {
+	if (temp < 0)
 		temp = temp - 55;
-		pr_err("temp = %d\n", temp);
-		return temp;
-	} else {
-		pr_err("temp = %d\n", temp);
-		return temp;
-	}
+	pr_smb(PR_MISC, "temp = %d\n", temp);
+	return temp;
 }
 
 #define DEFAULT_BATT_CURRENT_NOW	0
@@ -1099,7 +1096,7 @@ static int get_prop_batt_current_now(struct smbchg_chip *chip)
 		pr_smb(PR_STATUS, "Couldn't get current rc = %d\n", rc);
 		ua = DEFAULT_BATT_CURRENT_NOW;
 	}
-	pr_err("current_now = %d\n", ua);
+	pr_smb(PR_MISC, "current_now = %d\n", ua);
 	return ua;
 }
 
@@ -1113,7 +1110,7 @@ static int get_prop_batt_voltage_now(struct smbchg_chip *chip)
 		pr_smb(PR_STATUS, "Couldn't get voltage rc = %d\n", rc);
 		uv = DEFAULT_BATT_VOLTAGE_NOW;
 	}
-	pr_err("voltage_now = %d\n", uv);
+	pr_smb(PR_MISC, "voltage_now = %d\n", uv);
 	return uv;
 }
 
@@ -1145,6 +1142,19 @@ static int get_prop_batt_capacity_max_design(struct smbchg_chip *chip)
 	return capacity;
 }
 
+
+#ifndef CONFIG_QPNP_LEGACY_CYCLE_COUNT
+static int get_prop_batt_cycle_count(struct smbchg_chip *chip)
+{
+	int bcc = 0, rc;
+
+	rc = get_property_from_fg(chip,
+				POWER_SUPPLY_PROP_CYCLE_COUNT, &bcc);
+	if (rc)
+		pr_smb(PR_STATUS, "Couldn't get cycle_count rc = %d\n", rc);
+	return bcc;
+}
+#endif
 
 static int get_prop_batt_health(struct smbchg_chip *chip)
 {
@@ -3636,6 +3646,7 @@ static int smbchg_config_chg_battery_type(struct smbchg_chip *chip)
 	struct device_node *batt_node, *profile_node;
 	struct device_node *node = chip->pdev->dev.of_node;
 	union power_supply_propval prop = {0,};
+	const char *batt_type;
 
 	rc = power_supply_get_property(chip->bms_psy,
 			POWER_SUPPLY_PROP_BATTERY_TYPE, &prop);
@@ -3651,6 +3662,7 @@ static int smbchg_config_chg_battery_type(struct smbchg_chip *chip)
 	/* quit if there is no change in the battery-type from previous */
 	if (chip->battery_type && !strcmp(prop.strval, chip->battery_type))
 		return 0;
+	batt_type = prop.strval;
 
 	batt_node = of_parse_phandle(node, "qcom,battery-data", 0);
 	if (!batt_node) {
@@ -3658,20 +3670,22 @@ static int smbchg_config_chg_battery_type(struct smbchg_chip *chip)
 		return 0;
 	}
 
-
-	if (!fg_batt_type)
-		profile_node = of_batterydata_get_best_profile(batt_node,
-								prop.intval / 1000, NULL);
-	else
-		profile_node = of_batterydata_get_best_profile(batt_node,
-								prop.intval / 1000, fg_batt_type);
-
-
-	if (!profile_node) {
-		pr_err("couldn't find profile handle\n");
-		return -EINVAL;
+	rc = power_supply_get_property(chip->bms_psy,
+			POWER_SUPPLY_PROP_RESISTANCE_ID, &prop);
+	if (rc < 0) {
+		pr_smb(PR_STATUS, "Unable to read battery-id rc=%d\n", rc);
+		return 0;
 	}
-	chip->battery_type = prop.strval;
+
+	/* a NULL fg_batt_type makes the lookup use the battery id */
+	profile_node = of_batterydata_get_best_profile(batt_node,
+				prop.intval / 1000, fg_batt_type);
+	if (IS_ERR_OR_NULL(profile_node)) {
+		rc = profile_node ? PTR_ERR(profile_node) : -EINVAL;
+		pr_err("couldn't find profile handle rc=%d\n", rc);
+		return rc;
+	}
+	chip->battery_type = batt_type;
 
 	/* change vfloat */
 	rc = of_property_read_u32(profile_node, "qcom,max-voltage-uv",
@@ -3784,6 +3798,9 @@ static void smbchg_external_power_changed(struct power_supply *psy)
 				"Couldn't update charger configuration rc=%d\n",
 									rc);
 	}
+
+	/* adjust vfloat */
+	smbchg_vfloat_adjust_check(chip);
 }
 
 static int smbchg_otg_regulator_enable(struct regulator_dev *rdev)
@@ -5828,6 +5845,7 @@ static int smbchg_usb_set_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 	case POWER_SUPPLY_PROP_SDP_CURRENT_MAX:
 		smbchg_set_sdp_current(chip, val->intval / 1000);
+		break;
 	default:
 		return -EINVAL;
 	}
@@ -5920,7 +5938,13 @@ static enum power_supply_property smbchg_battery_properties[] = {
 	POWER_SUPPLY_PROP_RERUN_AICL,
 	POWER_SUPPLY_PROP_RESTRICTED_CHARGING,
 	POWER_SUPPLY_PROP_ALLOW_HVDCP3,
+#ifndef CONFIG_QPNP_LEGACY_CYCLE_COUNT
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
+#endif
 	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX,
+	/* the same level under the name the vendor thermal-engine writes to */
+	POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL,
 };
 
 static int smbchg_battery_set_property(struct power_supply *psy,
@@ -5949,6 +5973,7 @@ static int smbchg_battery_set_property(struct power_supply *psy,
 			power_supply_changed(chip->batt_psy);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
+	case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
 		smbchg_system_temp_level_set(chip, val->intval);
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
@@ -6083,7 +6108,11 @@ static int smbchg_battery_get_property(struct power_supply *psy,
 		val->intval = chip->fastchg_current_ma * 1000;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
+	case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
 		val->intval = chip->therm_lvl_sel;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX:
+		val->intval = chip->thermal_levels;
 		break;
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_MAX:
 		val->intval = smbchg_get_aicl_level_ma(chip) * 1000;
@@ -6138,6 +6167,11 @@ static int smbchg_battery_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_ALLOW_HVDCP3:
 		val->intval = chip->allow_hvdcp3_detection;
 		break;
+#ifndef CONFIG_QPNP_LEGACY_CYCLE_COUNT
+	case POWER_SUPPLY_PROP_CYCLE_COUNT:
+		val->intval = get_prop_batt_cycle_count(chip);
+		break;
+#endif
 	default:
 		return -EINVAL;
 	}
@@ -6274,6 +6308,24 @@ static irqreturn_t batt_cold_handler(int irq, void *_chip)
 	return IRQ_HANDLED;
 }
 
+/*
+ * BATT_WARM_CURRENT and BATT_COOL_CURRENT are subtracted from the fast charge
+ * current. They were chosen for 2000mA; with a higher
+ * qcom,fastchg-current-ma a warm or cool battery would get that much more, so
+ * go back to 2000mA while the battery is outside of the normal range.
+ */
+#define JEITA_SOFT_FCC_MA		2000
+static void smbchg_jeita_soft_fcc_vote(struct smbchg_chip *chip)
+{
+	int rc;
+
+	rc = vote(chip->fcc_votable, JEITA_SOFT_FCC_VOTER,
+			chip->batt_warm || chip->batt_cool, JEITA_SOFT_FCC_MA);
+	if (rc < 0)
+		pr_err("Couldn't vote for the JEITA fastchg current rc=%d\n",
+				rc);
+}
+
 #define BATT_WARM_CURRENT		900
 #define BATT_WARM_VOLTAGE		15
 
@@ -6285,6 +6337,7 @@ static irqreturn_t batt_warm_handler(int irq, void *_chip)
 	smbchg_read(chip, &reg, chip->bat_if_base + RT_STS, 1);
 	chip->batt_warm = !!(reg & HOT_BAT_SOFT_BIT);
 	pr_smb(PR_INTERRUPT, "triggered: 0x%02x\n", reg);
+	smbchg_jeita_soft_fcc_vote(chip);
 	smbchg_fastchg_current_comp_set(chip,
 			BATT_WARM_CURRENT);
 	smbchg_float_voltage_comp_set(chip,
@@ -6308,6 +6361,7 @@ static irqreturn_t batt_cool_handler(int irq, void *_chip)
 	smbchg_read(chip, &reg, chip->bat_if_base + RT_STS, 1);
 	chip->batt_cool = !!(reg & COLD_BAT_SOFT_BIT);
 	pr_smb(PR_INTERRUPT, "triggered: 0x%02x\n", reg);
+	smbchg_jeita_soft_fcc_vote(chip);
 	smbchg_fastchg_current_comp_set(chip,
 			BATT_COOL_CURRENT);
 	smbchg_float_voltage_comp_set(chip,

@@ -29,6 +29,7 @@
 #include <linux/firmware.h>
 #include <linux/debugfs.h>
 #include <linux/input/ft5346.h>
+#include <linux/input/xiaomi_ts_utils.h>
 #include <linux/proc_fs.h>
 #include <linux/fs.h>
 #include <asm/uaccess.h>
@@ -44,7 +45,9 @@
 #define FTS_GESTRUE_POINTS 				255
 #define FTS_GESTRUE_POINTS_HEADER 		8
 
+#ifndef CONFIG_MACH_XIAOMI
 static void Ctp_Gesture_Fucntion_Proc_File(void);
+#endif
 static char gtp_gesture_value;
 static char gtp_gesture_onoff = '0';
 unsigned short coordinate_x[150] = {0};
@@ -294,7 +297,8 @@ static int fts_read_Gesturedata(struct input_dev *ip_dev)
 	/* FW */
 	if (fts_updateinfo_curr.CHIP_ID == 0x54 || fts_updateinfo_curr.CHIP_ID == 0x58) {
 		gesture_id = buf[0];
-		pointnum = (short)(buf[1]) & 0xff;
+		/* the controller reports up to 255 points */
+		pointnum = min_t(short, buf[1], ARRAY_SIZE(coordinate_x));
 		buf[0] = 0xd3;
 
 		if ((pointnum * 4 + 8) < 255) {
@@ -379,13 +383,27 @@ static void ft5x06_release_all_finger(struct ft5x06_ts_data *data)
 	input_sync(data->input_dev);
 }
 
+/*
+ * The buttons are touches below the screen, Android makes keys of them with the
+ * map from gen_vkeys. While they are switched off, a finger does not count
+ * until it reaches the screen. One that slides off the screen is still
+ * followed, so swipes do not change.
+ */
+static bool ft5x06_button_disabled(struct ft5x06_ts_data *data, u32 id, u32 y)
+{
+	struct input_mt *mt = data->input_dev->mt;
+
+	return xiaomi_ts_keys_disabled() && y > data->pdata->y_max &&
+	       id < mt->num_slots && !input_mt_is_active(&mt->slots[id]);
+}
+
 static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 {
 	struct ft5x06_ts_data *data = dev_id;
 	struct input_dev *ip_dev;
 	int rc, i, ret;
 	u32 id, x, y, status, num_touches;
-	u8 reg = 0x00, *buf, state;
+	u8 reg = 0x00, *buf, state = 0;
 	bool update_input = false;
 	int keys = 0;
 
@@ -420,11 +438,12 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 	}
 
 #if WT_CTP_GESTURE_SUPPORT
-			if (gtp_gesture_onoff == '1') {
+			if (data->gesture_suspend) {
 				static unsigned long last_gesture_time;
 				ret = ft5x0x_read_reg(gesture_client, 0xd0, &state);
 				if (ret < 0) {
 					CTP_ERROR("read gesture state fail");
+					state = 0;
 				}
 				if (state == 1) {
 					/* Debounce: ignore gestures within 500ms */
@@ -436,6 +455,8 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 				}
 			}
 #endif
+
+	num_touches = buf[FT_TD_STATUS] & FT_STATUS_NUM_TP_MASK;
 
 	for (i = 0; i < data->pdata->num_max_touches; i++) {
 		id = (buf[FT_TOUCH_ID_POS + FT_ONE_TCH_LEN * i]) >> 4;
@@ -449,11 +470,12 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 
 		status = buf[FT_TOUCH_EVENT_POS + FT_ONE_TCH_LEN * i] >> 6;
 
-		num_touches = buf[FT_TD_STATUS] & FT_STATUS_NUM_TP_MASK;
-
 		/* invalid combination */
 		if (!num_touches && !status && !id)
 			break;
+
+		if (EVENT_DOWN(status) && ft5x06_button_disabled(data, id, y))
+			continue;
 
 		if (ft5x06_input_report_key(data, x, y, status)) {
 			keys++;
@@ -700,10 +722,12 @@ static int ft5x06_ts_suspend(struct device *dev)
 			ft5x0x_write_reg(gesture_client, 0xd8, 0xff);
 		}
 		/* Allow IRQ to wake system - do NOT disable IRQ here */
-		if (enable_irq_wake(data->client->irq))
+		data->gesture_irq_wake = !enable_irq_wake(data->client->irq);
+		if (!data->gesture_irq_wake)
 			dev_err(dev, "Failed to enable IRQ wake\n");
 		else
 			dev_info(dev, "IRQ wake enabled successfully\n");
+		data->gesture_suspend = true;
 		data->suspended = true;
 		return 0;
 	}
@@ -754,24 +778,33 @@ static int ft5x06_ts_resume(struct device *dev)
 	struct ft5x06_ts_data *data = dev_get_drvdata(dev);
 	int err;
 
+	/*
+	 * Doze and unblank both end up here. Resuming twice would reset the
+	 * controller under the finger and unbalance the IRQ depth.
+	 */
+	if (!data->suspended) {
+		dev_dbg(dev, "Already in awake state\n");
+		return 0;
+	}
 
 #if WT_CTP_GESTURE_SUPPORT
-	/* If gesture was enabled, do NOT power-cycle/reset here.
-	 * Just exit gesture mode and restore IRQ wake symmetry.
+	/* If the controller was suspended in gesture mode, do NOT
+	 * power-cycle/reset here. Just exit gesture mode and restore IRQ wake
+	 * symmetry. The current gesture setting must not be used, it may have
+	 * been changed while the screen was off.
 	 */
-	if (READ_ONCE(gtp_gesture_onoff) == '1') {
+	if (data->gesture_suspend) {
 		/* Exit gesture mode */
 		ft5x0x_write_reg(gesture_client, 0xD0, 0x00);
-		disable_irq_wake(data->client->irq);
+		if (data->gesture_irq_wake)
+			disable_irq_wake(data->client->irq);
+		data->gesture_irq_wake = false;
+		data->gesture_suspend = false;
 		data->suspended = false;
 		dev_info(dev, "Gesture resume done\n");
 		return 0;
 	}
 #endif
-
-	if (!data->suspended) {
-		dev_dbg(dev, "Already in awake state\n");
-	}
 
 	if (data->pdata->power_on) {
 		err = data->pdata->power_on(true);
@@ -798,7 +831,8 @@ static int ft5x06_ts_resume(struct device *dev)
 	enable_irq(data->client->irq);
 
 #if CTP_CHARGER_DETECT
-		batt_psy = power_supply_get_by_name("usb");
+		if (!batt_psy)
+			batt_psy = power_supply_get_by_name("usb");
 		if (!batt_psy)
 			CTP_ERROR("tp resume battery supply not found\n");
 		else {
@@ -1832,11 +1866,15 @@ static int fts_ctpm_fw_upgrade_with_app_file(char *firmware_name)
 	int fwsize = ft5x0x_GetFirmwareSize(firmware_name);
 
 	CTP_DEBUG("enter fw_upgrade_with_app_file");
-	if (fwsize <= 0) {
+	/* The last 8 bytes hold the checksum */
+	if (fwsize < 8) {
 		CTP_ERROR("%s ERROR:Get firmware size failed\n", __FUNCTION__);
 		return -EPERM;
 	}
-	pbt_buf = (unsigned char *) kmalloc(fwsize+1, GFP_ATOMIC);
+	/* Zeroed, so that a file that cannot be read fails the check below */
+	pbt_buf = kzalloc(fwsize + 1, GFP_KERNEL);
+	if (!pbt_buf)
+		return -ENOMEM;
 	if (ft5x0x_ReadFirmware(firmware_name, pbt_buf)) {
 		CTP_ERROR("%s() - ERROR: request_firmware failed\n", __FUNCTION__);
 		kfree(pbt_buf);
@@ -1849,7 +1887,8 @@ static int fts_ctpm_fw_upgrade_with_app_file(char *firmware_name)
 		|| (pbt_buf[fwsize - 3] ^ pbt_buf[fwsize - 4]) != 0xFF) {
 		CTP_ERROR("the update file is not correct, please check\n");
 	CTP_ERROR("checksum is %2x,%2x,%2x,%2x,%2x,%2x", pbt_buf[fwsize - 8], pbt_buf[fwsize - 6], pbt_buf[fwsize - 7], pbt_buf[fwsize - 5], pbt_buf[fwsize - 3], pbt_buf[fwsize - 4]);
-	return -EPERM;
+		kfree(pbt_buf);
+		return -EPERM;
 	}
 	/*call the upgrade function*/
 	i_ret =  ft5x06_fw_upgrade_start(update_client, pbt_buf, fwsize);
@@ -1883,13 +1922,14 @@ static ssize_t ft5x0x_fwupgradeapp_store(struct device *dev,
 	struct i2c_client *client = container_of(dev, struct i2c_client, dev);
 
 	char fwname[128];
-	memset(fwname, 0, sizeof(fwname));
-	sprintf(fwname, "%s", buf);
-	fwname[count-1] = '\0';
+
+	if (count >= sizeof(fwname))
+		return -EINVAL;
+	strlcpy(fwname, buf, sizeof(fwname));
 
 	disable_irq(client->irq);
 
-	fts_ctpm_fw_upgrade_with_app_file(fwname);
+	fts_ctpm_fw_upgrade_with_app_file(strim(fwname));
 
 	enable_irq(client->irq);
 
@@ -2201,7 +2241,7 @@ static int ft5x0x_i2c_Write(struct i2c_client *client, char *writebuf, int write
 static ssize_t ft5x0x_debug_write(struct file *filp, const char __user *buff, size_t len, loff_t *ppos)
 {
 	struct i2c_client *client = update_client;
-	unsigned char writebuf[FTS_PACKET_LENGTH];
+	unsigned char writebuf[FTS_PACKET_LENGTH] = { 0 };
 	int buflen = len;
 	int writelen = 0;
 	int ret = 0;
@@ -2209,7 +2249,11 @@ static ssize_t ft5x0x_debug_write(struct file *filp, const char __user *buff, si
 	if (*ppos)
 		return -EPERM;
 
-	if (copy_from_user(&writebuf, buff, buflen)) {
+	/* The mode byte is a must, a file name after it needs a 0 at its end */
+	if (!len || len >= sizeof(writebuf))
+		return -EINVAL;
+
+	if (copy_from_user(writebuf, buff, len)) {
 		dev_err(&client->dev, "%s:copy from user error\n", __func__);
 		return -EFAULT;
 	}
@@ -2275,7 +2319,7 @@ static ssize_t ft5x0x_debug_read(struct file *file, char __user *user_buf, size_
 	u8 regvalue = 0x00, regaddr = 0x00;
 
 	if (*ppos)
-		return -EPERM;
+		return 0;
 
 	switch (proc_operate_mode) {
 	case PROC_UPGRADE:
@@ -2302,9 +2346,8 @@ static ssize_t ft5x0x_debug_read(struct file *file, char __user *user_buf, size_
 		break;
 	}
 
-	memcpy(user_buf, debug_read_buf, num_read_chars);
-	*ppos += num_read_chars;
-	return num_read_chars;
+	return simple_read_from_buffer(user_buf, count, ppos,
+				       debug_read_buf, num_read_chars);
 }
 
 static const struct file_operations ctp_apk_proc_fops = {
@@ -2316,7 +2359,7 @@ static const struct file_operations ctp_apk_proc_fops = {
 
 static int ft5x0x_create_apk_debug_channel(struct i2c_client *client)
 {
-	ft5x0x_proc_entry = proc_create(PROC_NAME, 0666, NULL, &ctp_apk_proc_fops);
+	ft5x0x_proc_entry = proc_create(PROC_NAME, 0600, NULL, &ctp_apk_proc_fops);
 	if (NULL == ft5x0x_proc_entry) {
 		dev_err(&client->dev, "Couldn't create proc entry!\n");
 		return -ENOMEM;
@@ -2525,9 +2568,8 @@ static int ft5x06_ts_probe(struct i2c_client *client,
 	data->tch_data_len = FT_TCH_LEN(pdata->num_max_touches);
 	data->tch_data = devm_kzalloc(&client->dev,
 		data->tch_data_len, GFP_KERNEL);
-	if (!data) {
+	if (!data->tch_data)
 		return -ENOMEM;
-	}
 
 	data->client = client;
 	data->pdata = pdata;
@@ -2929,6 +2971,7 @@ static int ft5x06_ts_probe_xiaomi(struct i2c_client *client,
 #if WT_CTP_GESTURE_SUPPORT
 	xiaomi_ts_set_gesture_on_off_callback(gesture_on_off_callback, NULL);
 #endif
+	xiaomi_ts_create_keys_disable_node();
 
 end:
 	up(&xiaomi_ts_probe_sem);

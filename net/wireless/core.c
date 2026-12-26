@@ -1228,6 +1228,11 @@ static int cfg80211_netdev_notifier_call(struct notifier_block *nb,
 		synchronize_rcu();
 		INIT_LIST_HEAD(&wdev->list);
 		/*
+		 * nl80211_netlink_notify() may have seen the interface until
+		 * now and queued this once more after the flush above.
+		 */
+		cancel_work_sync(&wdev->disconnect_wk);
+		/*
 		 * Ensure that all events have been processed and
 		 * freed.
 		 */

@@ -1672,7 +1672,8 @@ static ssize_t debug_mtp_reset_stats(struct file *file, const char __user *buf,
 		goto done;
 	}
 
-	if (kstrtoint(buf, 0, &clear_stats) || clear_stats != 0) {
+	if (kstrtoint_from_user(buf, count, 0, &clear_stats) ||
+	    clear_stats != 0) {
 		pr_err("Wrong value. To clear stats, enter value as 0.\n");
 		goto done;
 	}

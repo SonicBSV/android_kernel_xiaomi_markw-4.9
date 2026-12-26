@@ -84,7 +84,11 @@ static __always_inline notrace u64 arch_vdso_read_counter(void)
 
 	/* Read the virtual counter. */
 	isb();
-	asm volatile("mrrc p15, 1, %Q0, %R0, c14" : "=r" (res));
+	do {
+		asm volatile("mrrc p15, 1, %Q0, %R0, c14" : "=r" (res));
+		/* See arch_counter_get_cntvct(): wrong while these roll over */
+	} while (IS_ENABLED(CONFIG_MSM_TIMER_LEAP) &&
+		 (u32)res == 0xffffffff);
 
 	return res;
 }

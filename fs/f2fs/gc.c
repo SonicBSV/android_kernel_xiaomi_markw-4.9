@@ -57,6 +57,7 @@ static int gc_thread_func(void *data)
 	struct f2fs_gc_kthread *gc_th = sbi->gc_thread;
 	wait_queue_head_t *wq = &sbi->gc_thread->gc_wait_queue_head;
 	unsigned int wait_ms = gc_th->min_sleep_time;
+	bool sync;
 
 	set_freezable();
 	do {
@@ -145,8 +146,10 @@ static int gc_thread_func(void *data)
 do_gc:
 		stat_inc_bggc_count(sbi->stat_info);
 
+		sync = sbi->rapid_gc || test_opt(sbi, FORCE_FG_GC);
+
 		/* if return value is not zero, no victim was selected */
-		if (f2fs_gc(sbi, sbi->rapid_gc || test_opt(sbi, FORCE_FG_GC), true, NULL_SEGNO)) {
+		if (f2fs_gc(sbi, sync, true, NULL_SEGNO)) {
 			wait_ms = gc_th->no_gc_sleep_time;
 			sbi->rapid_gc = false;
 			rapid_gc_set_wakelock();
@@ -154,6 +157,18 @@ do_gc:
 			f2fs_info(sbi,
 				"No more rapid GC victim found, "
 				"sleeping for %u ms", wait_ms);
+		}
+
+		/*
+		 * GC itself leaves dirty pages behind. Write them now, so that
+		 * the next rounds find more victims. Only this thread may do
+		 * that: f2fs_gc() is also called by the writeback worker, which
+		 * would wait for itself.
+		 */
+		if (sync && down_read_trylock(&sbi->sb->s_umount)) {
+			writeback_inodes_sb(sbi->sb, WB_REASON_SYNC);
+			sync_inodes_sb(sbi->sb);
+			up_read(&sbi->sb->s_umount);
 		}
 
 		trace_f2fs_background_gc(sbi->sb, wait_ms,
@@ -168,7 +183,8 @@ next:
 	return 0;
 }
 
-int f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
+/* Called with gc_sbi_mutex held */
+static int __f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
 {
 	const struct sched_param param = { .sched_priority = 0 };
 	struct f2fs_gc_kthread *gc_th;
@@ -200,6 +216,7 @@ int f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
 		err = PTR_ERR(gc_th->f2fs_gc_task);
 		kvfree(gc_th);
 		sbi->gc_thread = NULL;
+		goto out;
 	}
 	sched_setscheduler(sbi->gc_thread->f2fs_gc_task, SCHED_IDLE, &param);
 	set_task_ioprio(sbi->gc_thread->f2fs_gc_task,
@@ -208,7 +225,19 @@ out:
 	return err;
 }
 
-void f2fs_stop_gc_thread(struct f2fs_sb_info *sbi)
+int f2fs_start_gc_thread(struct f2fs_sb_info *sbi)
+{
+	int err;
+
+	mutex_lock(&gc_sbi_mutex);
+	err = __f2fs_start_gc_thread(sbi);
+	mutex_unlock(&gc_sbi_mutex);
+
+	return err;
+}
+
+/* Called with gc_sbi_mutex held */
+static void __f2fs_stop_gc_thread(struct f2fs_sb_info *sbi)
 {
 	struct f2fs_gc_kthread *gc_th = sbi->gc_thread;
 	sbi->rapid_gc = false;
@@ -218,6 +247,15 @@ void f2fs_stop_gc_thread(struct f2fs_sb_info *sbi)
 	kvfree(gc_th);
 	sbi->gc_mode = GC_NORMAL;
 	sbi->gc_thread = NULL;
+}
+
+void f2fs_stop_gc_thread(struct f2fs_sb_info *sbi)
+{
+	mutex_lock(&gc_sbi_mutex);
+	__f2fs_stop_gc_thread(sbi);
+	mutex_unlock(&gc_sbi_mutex);
+
+	rapid_gc_set_wakelock();
 }
 
 /* Trigger rapid GC when invalid block is higher than 3% */
@@ -230,13 +268,20 @@ static void f2fs_start_rapid_gc(void)
 
 	mutex_lock(&gc_sbi_mutex);
 	list_for_each_entry(sbi, &gc_sbi_list, list) {
+		/* Leave it alone while it is being remounted or unmounted */
+		if (!down_read_trylock(&sbi->sb->s_umount))
+			continue;
+		if (f2fs_readonly(sbi->sb))
+			goto next;
+
 		invalid_blocks = sbi->user_block_count -
 					written_block_count(sbi) -
 					free_user_blocks(sbi);
 		if (invalid_blocks >
 		    ((long)((sbi->user_block_count - written_block_count(sbi)) *
 			RAPID_GC_LIMIT_INVALID_BLOCK) / 100)) {
-			f2fs_start_gc_thread(sbi);
+			if (__f2fs_start_gc_thread(sbi))
+				goto next;
 			sbi->gc_thread->gc_wake = 1;
 			wake_up_interruptible_all(&sbi->gc_thread->gc_wait_queue_head);
 			wake_up_discard_thread(sbi, true);
@@ -249,6 +294,8 @@ static void f2fs_start_rapid_gc(void)
 					sbi->user_block_count,
 					written_block_count(sbi));
 		}
+next:
+		up_read(&sbi->sb->s_umount);
 	}
 	mutex_unlock(&gc_sbi_mutex);
 }
@@ -259,7 +306,7 @@ static void f2fs_stop_rapid_gc(void)
 
 	mutex_lock(&gc_sbi_mutex);
 	list_for_each_entry(sbi, &gc_sbi_list, list) {
-		f2fs_stop_gc_thread(sbi);
+		__f2fs_stop_gc_thread(sbi);
 	}
 	mutex_unlock(&gc_sbi_mutex);
 
@@ -269,14 +316,18 @@ static void f2fs_stop_rapid_gc(void)
 void f2fs_gc_sbi_list_add(struct f2fs_sb_info *sbi)
 {
 	mutex_lock(&gc_sbi_mutex);
+	mutex_lock(&gc_wakelock_mutex);
 	list_add_tail(&sbi->list, &gc_sbi_list);
+	mutex_unlock(&gc_wakelock_mutex);
 	mutex_unlock(&gc_sbi_mutex);
 }
 
 void f2fs_gc_sbi_list_del(struct f2fs_sb_info *sbi)
 {
 	mutex_lock(&gc_sbi_mutex);
+	mutex_lock(&gc_wakelock_mutex);
 	list_del(&sbi->list);
+	mutex_unlock(&gc_wakelock_mutex);
 	mutex_unlock(&gc_sbi_mutex);
 }
 
@@ -317,7 +368,7 @@ static int fb_notifier_callback(struct notifier_block *self,
 		queue_work(system_power_efficient_wq, &rapid_gc_fb_worker);
 		break;
 	case FB_BLANK_UNBLANK:
-		if (!screen_on)
+		if (screen_on)
 			goto out;
 		screen_on = true;
 		queue_work(system_power_efficient_wq, &rapid_gc_fb_worker);
@@ -859,7 +910,7 @@ static int ra_data_block(struct inode *inode, pgoff_t index)
 		.in_list = false,
 		.retry = false,
 	};
-	int err;
+	int err = 0;
 
 	page = f2fs_grab_cache_page(mapping, index, true);
 	if (!page)
@@ -910,6 +961,9 @@ got_it:
 		err = -ENOMEM;
 		goto put_page;
 	}
+
+	if (PageUptodate(fio.encrypted_page))
+		goto put_encrypted_page;
 
 	err = f2fs_submit_page_bio(&fio);
 	if (err)
@@ -1044,8 +1098,7 @@ static int move_data_block(struct inode *inode, block_t bidx,
 	memcpy(page_address(fio.encrypted_page),
 				page_address(mpage), PAGE_SIZE);
 	f2fs_put_page(mpage, 1);
-	invalidate_mapping_pages(META_MAPPING(fio.sbi),
-				fio.old_blkaddr, fio.old_blkaddr);
+	f2fs_truncate_meta_inode_pages(fio.sbi, fio.old_blkaddr, 1);
 
 	set_page_dirty(fio.encrypted_page);
 	if (clear_page_dirty_for_io(fio.encrypted_page))
@@ -1283,8 +1336,10 @@ next_step:
 			int err;
 
 			if (S_ISREG(inode->i_mode)) {
-				if (!down_write_trylock(&fi->i_gc_rwsem[READ]))
+				if (!down_write_trylock(&fi->i_gc_rwsem[READ])) {
+					sbi->skipped_gc_rwsem++;
 					continue;
+				}
 				if (!down_write_trylock(
 						&fi->i_gc_rwsem[WRITE])) {
 					sbi->skipped_gc_rwsem++;
@@ -1521,7 +1576,7 @@ gc_more:
 		round++;
 	}
 
-	if (gc_type == FG_GC && seg_freed)
+	if (gc_type == FG_GC)
 		sbi->cur_victim_sec = NULL_SEGNO;
 
 	if (sync)
@@ -1563,12 +1618,6 @@ stop:
 
 	if (sync && !ret)
 		ret = sec_freed ? 0 : -EAGAIN;
-
-	if (gc_type == FG_GC && down_read_trylock(&sb->s_umount)) {
-		writeback_inodes_sb(sb, WB_REASON_SYNC);
-		sync_inodes_sb(sb);
-		up_read(&sb->s_umount);
-	}
 
 	return ret;
 }
@@ -1628,11 +1677,18 @@ static int free_segment_range(struct f2fs_sb_info *sbi, unsigned int start,
 static void update_sb_metadata(struct f2fs_sb_info *sbi, int secs)
 {
 	struct f2fs_super_block *raw_sb = F2FS_RAW_SUPER(sbi);
-	int section_count = le32_to_cpu(raw_sb->section_count);
-	int segment_count = le32_to_cpu(raw_sb->segment_count);
-	int segment_count_main = le32_to_cpu(raw_sb->segment_count_main);
-	long long block_count = le64_to_cpu(raw_sb->block_count);
+	int section_count;
+	int segment_count;
+	int segment_count_main;
+	long long block_count;
 	int segs = secs * sbi->segs_per_sec;
+
+	down_write(&sbi->sb_lock);
+
+	section_count = le32_to_cpu(raw_sb->section_count);
+	segment_count = le32_to_cpu(raw_sb->segment_count);
+	segment_count_main = le32_to_cpu(raw_sb->segment_count_main);
+	block_count = le64_to_cpu(raw_sb->block_count);
 
 	raw_sb->section_count = cpu_to_le32(section_count + secs);
 	raw_sb->segment_count = cpu_to_le32(segment_count + segs);
@@ -1647,6 +1703,8 @@ static void update_sb_metadata(struct f2fs_sb_info *sbi, int secs)
 		raw_sb->devs[last_dev].total_segments =
 						cpu_to_le32(dev_segs + segs);
 	}
+
+	up_write(&sbi->sb_lock);
 }
 
 static void update_fs_metadata(struct f2fs_sb_info *sbi, int secs)

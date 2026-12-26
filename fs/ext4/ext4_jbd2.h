@@ -79,13 +79,6 @@
 
 #define EXT4_INDEX_EXTRA_TRANS_BLOCKS	8
 
-/*
- * Number of credits needed to perform directory shrinking. For each htree
- * level, we need 6 blocks (block in question, its parent, last block, last
- * block's parent, bitmap block, bg summary).
- */
-#define EXT4_DIR_SHRINK_TRANS_BLOCKS	6U
-
 #ifdef CONFIG_QUOTA
 /* Amount of blocks needed for quota update - we know that the structure was
  * allocated so we need to update only data block */
@@ -469,6 +462,9 @@ static inline int ext4_should_dioread_nolock(struct inode *inode)
 	if (!(ext4_test_inode_flag(inode, EXT4_INODE_EXTENTS)))
 		return 0;
 	if (ext4_should_journal_data(inode))
+		return 0;
+	/* temporary fix to prevent generic/422 test failures */
+	if (!test_opt(inode->i_sb, DELALLOC))
 		return 0;
 	return 1;
 }

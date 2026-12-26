@@ -11,6 +11,8 @@
  */
 
 #include <linux/module.h>
+#include <linux/device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/regmap.h>
@@ -251,6 +253,7 @@ struct qpnp_flash_led {
 	struct workqueue_struct		*ordered_workq;
 	struct qpnp_vadc_chip		*vadc_dev;
 	struct mutex			flash_led_lock;
+	struct wakeup_source		flashlight_led_lock;
 	struct dentry			*dbgfs_root;
 	int				num_leds;
 	u16				base;
@@ -1765,7 +1768,7 @@ turn_off:
 			goto exit_flash_led_work;
 		}
 
-		led->open_fault |= (val & FLASH_LED_OPEN_FAULT_DETECTED);
+		led->open_fault |= (temp & FLASH_LED_OPEN_FAULT_DETECTED);
 	}
 
 	rc = qpnp_led_masked_write(led,
@@ -1825,8 +1828,10 @@ error_enable_gpio:
 	mutex_unlock(&led->flash_led_lock);
 }
 
+extern int32_t wt_flash_flashlight(bool boolean);
+
 static void qpnp_flash_led_brightness_set(struct led_classdev *led_cdev,
-						enum led_brightness value)
+					enum led_brightness value)
 {
 	struct flash_node_data *flash_node;
 	struct qpnp_flash_led *led;
@@ -1843,8 +1848,21 @@ static void qpnp_flash_led_brightness_set(struct led_classdev *led_cdev,
 		value = flash_node->cdev.max_brightness;
 
 	flash_node->cdev.brightness = value;
+
+	/* The flashlight alias drives both physical torch channels. */
+	if (!strcmp(flash_node->cdev.name, "flashlight")) {
+		if (value > 0) {
+			if (!wt_flash_flashlight(true))
+				__pm_stay_awake(&led->flashlight_led_lock);
+		} else {
+			wt_flash_flashlight(false);
+			__pm_relax(&led->flashlight_led_lock);
+		}
+		return;
+	}
+
 	if (led->flash_node[led->num_leds - 1].id ==
-						FLASH_LED_SWITCH) {
+							FLASH_LED_SWITCH) {
 		if (flash_node->type == TORCH)
 			led->flash_node[led->num_leds - 1].type = TORCH;
 		else if (flash_node->type == FLASH)
@@ -2632,6 +2650,7 @@ static int qpnp_flash_led_probe(struct platform_device *pdev)
 		goto error_led_debugfs;
 	}
 
+	wakeup_source_init(&led->flashlight_led_lock, "flashlight_led_lock_wt");
 	dev_set_drvdata(&pdev->dev, led);
 
 	return 0;
@@ -2674,8 +2693,9 @@ static int qpnp_flash_led_remove(struct platform_device *pdev)
 		led_classdev_unregister(&led->flash_node[i].cdev);
 	}
 	debugfs_remove_recursive(led->dbgfs_root);
-	mutex_destroy(&led->flash_led_lock);
 	destroy_workqueue(led->ordered_workq);
+	wakeup_source_trash(&led->flashlight_led_lock);
+	mutex_destroy(&led->flash_led_lock);
 
 	return 0;
 }

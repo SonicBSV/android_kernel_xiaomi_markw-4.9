@@ -1222,9 +1222,6 @@ again:
 			}
 			continue;
 		}
-		/* If details->check_mapping, we leave swap entries. */
-		if (unlikely(details))
-			continue;
 
 		entry = pte_to_swp_entry(ptent);
 		if (!non_swap_entry(entry)) {
@@ -4481,6 +4478,9 @@ int __access_remote_vm(struct task_struct *tsk, struct mm_struct *mm,
 #ifndef CONFIG_HAVE_IOREMAP_PROT
 			break;
 #else
+			if (gup_flags & FOLL_ANON)
+				break;
+
 			/*
 			 * Check if this is a VM_IO | VM_PFNMAP VMA, which
 			 * we can access using slightly different code.

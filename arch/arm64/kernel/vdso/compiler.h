@@ -56,9 +56,17 @@ static notrace long name##_fallback(type_arg1 _##name_arg1,		  \
  */
 static __always_inline notrace u64 arch_vdso_read_counter(void)
 {
+	u64 res;
+
 	/* Read the virtual counter. */
 	isb();
-	return read_sysreg(cntvct_el0);
+	do {
+		res = read_sysreg(cntvct_el0);
+		/* See arch_counter_get_cntvct(): wrong while these roll over */
+	} while (IS_ENABLED(CONFIG_MSM_TIMER_LEAP) &&
+		 (u32)res == 0xffffffff);
+
+	return res;
 }
 
 /* Rename exported vdso functions */

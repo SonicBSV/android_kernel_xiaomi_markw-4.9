@@ -193,12 +193,11 @@ void fuse_finish_open(struct inode *inode, struct file *file)
 
 	if (ff->open_flags & FOPEN_DIRECT_IO)
 		file->f_op = &fuse_direct_io_file_operations;
-	if (!(ff->open_flags & FOPEN_KEEP_CACHE))
-		invalidate_inode_pages2(inode->i_mapping);
 	if (ff->open_flags & FOPEN_STREAM)
 		stream_open(inode, file);
 	else if (ff->open_flags & FOPEN_NONSEEKABLE)
 		nonseekable_open(inode, file);
+
 	if (fc->atomic_o_trunc && (file->f_flags & O_TRUNC)) {
 		struct fuse_inode *fi = get_fuse_inode(inode);
 
@@ -239,10 +238,18 @@ int fuse_open_common(struct inode *inode, struct file *file, bool isdir)
 	if (!err)
 		fuse_finish_open(inode, file);
 
-	if (is_wb_truncate) {
+	if (is_wb_truncate)
 		fuse_release_nowrite(inode);
-		inode_unlock(inode);
+	if (!err) {
+		struct fuse_file *ff = file->private_data;
+
+		if (fc->atomic_o_trunc && (file->f_flags & O_TRUNC))
+			truncate_pagecache(inode, 0);
+		else if (!(ff->open_flags & FOPEN_KEEP_CACHE))
+			invalidate_inode_pages2(inode->i_mapping);
 	}
+	if (is_wb_truncate)
+		inode_unlock(inode);
 
 	return err;
 }
@@ -2060,9 +2067,13 @@ unlock:
 
 static int fuse_launder_page(struct page *page)
 {
+	struct inode *inode = page->mapping->host;
 	int err = 0;
+
+	if (fuse_is_bad(inode))
+		return -EIO;
+
 	if (clear_page_dirty_for_io(page)) {
-		struct inode *inode = page->mapping->host;
 		err = fuse_writepage_locked(page);
 		if (!err)
 			fuse_wait_on_page_writeback(inode, page->index);
@@ -2098,6 +2109,9 @@ static int fuse_page_mkwrite(struct vm_area_struct *vma, struct vm_fault *vmf)
 {
 	struct page *page = vmf->page;
 	struct inode *inode = file_inode(vma->vm_file);
+
+	if (fuse_is_bad(inode))
+		return VM_FAULT_SIGBUS;
 
 	file_update_time(vma->vm_file);
 	lock_page(page);

@@ -64,8 +64,10 @@
 #define GF_POWER_DELAY_MS   5
 
 /* PM QoS для снижения латентности */
+#define GF_QOS_LATENCY_US   100
 static struct pm_qos_request gf_pm_qos_req;
-static bool pm_qos_enabled = false;
+static void gf_pm_qos_release(struct work_struct *work);
+static DECLARE_DELAYED_WORK(gf_pm_qos_work, gf_pm_qos_release);
 
 static const struct gf_key_map key_map[] = {
     { "POWER",  KEY_POWER  },
@@ -106,15 +108,25 @@ static int gf_major = -1;
 static int driver_init_partial(struct gf_dev *gf_dev);
 static void gf_pm_qos_update(bool enable);
 
-/* Оптимизированное управление PM QoS */
+/*
+ * Оптимизированное управление PM QoS.
+ * Ограничение снимается само через GF_TTW_HOLD_TIME: иначе оно держалось бы
+ * до выключения экрана и оставляло cpuidle только WFI.
+ */
+static void gf_pm_qos_release(struct work_struct *work)
+{
+    pm_qos_update_request(&gf_pm_qos_req, PM_QOS_DEFAULT_VALUE);
+}
+
 static void gf_pm_qos_update(bool enable)
 {
-    if (enable && !pm_qos_enabled) {
-        pm_qos_update_request(&gf_pm_qos_req, 100);
-        pm_qos_enabled = true;
-    } else if (!enable && pm_qos_enabled) {
+    if (enable) {
+        pm_qos_update_request(&gf_pm_qos_req, GF_QOS_LATENCY_US);
+        mod_delayed_work(system_wq, &gf_pm_qos_work,
+                         msecs_to_jiffies(GF_TTW_HOLD_TIME));
+    } else {
+        cancel_delayed_work_sync(&gf_pm_qos_work);
         pm_qos_update_request(&gf_pm_qos_req, PM_QOS_DEFAULT_VALUE);
-        pm_qos_enabled = false;
     }
 }
 
@@ -421,8 +433,8 @@ static irqreturn_t gf_irq(int irq, void *handle)
 
 #if defined(GF_NETLINK_ENABLE)
     {
-        char temp = GF_NET_EVENT_IRQ;
-        sendnlmsg(&temp);
+        char temp[2] = { GF_NET_EVENT_IRQ, 0 };
+        sendnlmsg(temp);
     }
 #elif defined(GF_FASYNC)
     if (gf_dev->async)
@@ -554,7 +566,7 @@ static int goodix_fb_state_chg_callback(struct notifier_block *nb,
     struct fb_event *evdata = data;
     unsigned int blank;
 #if defined(GF_NETLINK_ENABLE)
-    char temp = 0;
+    char temp[2] = { 0 };
 #endif
 
     if (val != FB_EARLY_EVENT_BLANK || !evdata || !evdata->data)
@@ -571,8 +583,8 @@ static int goodix_fb_state_chg_callback(struct notifier_block *nb,
         gf_dev->fb_black = 1;
         gf_pm_qos_update(false);
 #if defined(GF_NETLINK_ENABLE)
-        temp = GF_NET_EVENT_FB_BLACK;
-        sendnlmsg(&temp);
+        temp[0] = GF_NET_EVENT_FB_BLACK;
+        sendnlmsg(temp);
 #elif defined(GF_FASYNC)
         if (gf_dev->async)
             kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
@@ -582,8 +594,8 @@ static int goodix_fb_state_chg_callback(struct notifier_block *nb,
     case FB_BLANK_UNBLANK:
         gf_dev->fb_black = 0;
 #if defined(GF_NETLINK_ENABLE)
-        temp = GF_NET_EVENT_FB_UNBLACK;
-        sendnlmsg(&temp);
+        temp[0] = GF_NET_EVENT_FB_UNBLACK;
+        sendnlmsg(temp);
 #elif defined(GF_FASYNC)
         if (gf_dev->async)
             kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
@@ -726,14 +738,16 @@ static int gf_remove(struct platform_device *pdev)
     
     FUNC_ENTRY();
 
-    pm_qos_remove_request(&gf_pm_qos_req);
-
     if (gf_dev->irq)
         free_irq(gf_dev->irq, gf_dev);
 
+    cancel_delayed_work_sync(&gf_pm_qos_work);
+    pm_qos_remove_request(&gf_pm_qos_req);
+
+    /* input_unregister_device() drops the last reference */
     if (gf_dev->input) {
         input_unregister_device(gf_dev->input);
-        input_free_device(gf_dev->input);
+        gf_dev->input = NULL;
     }
 
     mutex_lock(&device_list_lock);

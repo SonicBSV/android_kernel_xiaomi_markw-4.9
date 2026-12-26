@@ -412,23 +412,25 @@
 
         aw2013,red {
             aw2013,name = "red";
+            linux,default-trigger = "battery-red";
             aw2013,id = <0>;
             aw2013,max-brightness = <255>;
-            aw2013,max-current = <1>;    /* 0..3 */
+            aw2013,max-current = <2>;    /* 0..3, x 5 mA */
         };
 
         aw2013,green {
             aw2013,name = "green";
+            linux,default-trigger = "battery-green";
             aw2013,id = <1>;
             aw2013,max-brightness = <255>;
-            aw2013,max-current = <1>;
+            aw2013,max-current = <2>;
         };
 
         aw2013,blue {
             aw2013,name = "blue";
             aw2013,id = <2>;
             aw2013,max-brightness = <255>;
-            aw2013,max-current = <1>;
+            aw2013,max-current = <2>;
         };
     };
 };
@@ -436,7 +438,11 @@
 &led_flash0 {
         /delete-property/ qcom,switch-source;
 	qcom,flash-source = <&pmi8950_flash0 &pmi8950_flash1>;
-	qcom,torch-source = <&pmi8950_torch0 &pmi8950_torch1 &pmi8950_torch2>;
+	/*
+	 * torch2 ("flashlight") drives the same LED as torch1. As a third
+	 * source it switches that LED off when user space sets two currents.
+	 */
+	qcom,torch-source = <&pmi8950_torch0 &pmi8950_torch1>;
 };
 
 &thermal_zones {

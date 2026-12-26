@@ -11,11 +11,107 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/init.h>
 #include <linux/device.h>
+#include <linux/mutex.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 
 #include "power_supply.h"
+
+#ifdef CONFIG_MACH_XIAOMI_MARKW
+/*
+ * The charging light of the stock kernel: red below 15 %, red and green below
+ * 90 %, then green. It works only while the phone charges switched off and in
+ * recovery, in Android the light service drives the LED.
+ */
+static DEFINE_MUTEX(rgb_lock);
+static struct power_supply *rgb_psy;	/* the battery of the phone */
+
+static void power_supply_rgb_activate(struct led_classdev *led_cdev);
+
+static struct led_trigger battery_red_trig = {
+	.name		= "battery-red",
+	.activate	= power_supply_rgb_activate,
+};
+
+static struct led_trigger battery_green_trig = {
+	.name		= "battery-green",
+	.activate	= power_supply_rgb_activate,
+};
+
+/* called for the events of all supplies, the fuel gauge reports the level */
+static void power_supply_update_rgb_leds(void)
+{
+	union power_supply_propval status, soc;
+	bool red = false, green = false;
+
+	mutex_lock(&rgb_lock);
+
+	if (!rgb_psy ||
+	    power_supply_get_property(rgb_psy, POWER_SUPPLY_PROP_STATUS,
+				      &status) ||
+	    power_supply_get_property(rgb_psy, POWER_SUPPLY_PROP_CAPACITY,
+				      &soc))
+		goto unlock;
+
+	if (status.intval == POWER_SUPPLY_STATUS_FULL) {
+		green = true;
+	} else if (status.intval == POWER_SUPPLY_STATUS_CHARGING) {
+		red = soc.intval < 90;
+		green = soc.intval >= 15;
+	}
+
+	led_trigger_event(&battery_red_trig, red ? LED_FULL : LED_OFF);
+	led_trigger_event(&battery_green_trig, green ? LED_FULL : LED_OFF);
+
+unlock:
+	mutex_unlock(&rgb_lock);
+}
+
+/* the LED may have come after the last event */
+static void power_supply_rgb_activate(struct led_classdev *led_cdev)
+{
+	power_supply_update_rgb_leds();
+}
+
+static void power_supply_set_rgb_psy(struct power_supply *psy)
+{
+	mutex_lock(&rgb_lock);
+	rgb_psy = psy;
+	mutex_unlock(&rgb_lock);
+}
+
+static void power_supply_create_rgb_triggers(struct power_supply *psy)
+{
+	/* a USB or Bluetooth device can have a battery, too */
+	if (strcmp(psy->desc->name, "battery"))
+		return;
+
+	if (!strstr(saved_command_line, "androidboot.mode=charger") &&
+	    !strstr(saved_command_line, "androidboot.mode=recovery"))
+		return;
+
+	power_supply_set_rgb_psy(psy);
+	led_trigger_register(&battery_red_trig);
+	led_trigger_register(&battery_green_trig);
+}
+
+static void power_supply_remove_rgb_triggers(struct power_supply *psy)
+{
+	if (psy != rgb_psy)
+		return;
+
+	power_supply_set_rgb_psy(NULL);
+	led_trigger_unregister(&battery_red_trig);
+	led_trigger_unregister(&battery_green_trig);
+}
+#else
+static inline void power_supply_update_rgb_leds(void) {}
+static inline void power_supply_create_rgb_triggers(struct power_supply *psy) {}
+static inline void power_supply_remove_rgb_triggers(struct power_supply *psy) {}
+#endif
 
 /* Battery specific LEDs triggers. */
 
@@ -85,6 +181,7 @@ static int power_supply_create_bat_triggers(struct power_supply *psy)
 				    &psy->full_trig);
 	led_trigger_register_simple(psy->charging_blink_full_solid_trig_name,
 				    &psy->charging_blink_full_solid_trig);
+	power_supply_create_rgb_triggers(psy);
 
 	return 0;
 
@@ -100,6 +197,7 @@ charging_full_failed:
 
 static void power_supply_remove_bat_triggers(struct power_supply *psy)
 {
+	power_supply_remove_rgb_triggers(psy);
 	led_trigger_unregister_simple(psy->charging_full_trig);
 	led_trigger_unregister_simple(psy->charging_trig);
 	led_trigger_unregister_simple(psy->full_trig);
@@ -153,6 +251,8 @@ void power_supply_update_leds(struct power_supply *psy)
 		power_supply_update_bat_leds(psy);
 	else
 		power_supply_update_gen_leds(psy);
+
+	power_supply_update_rgb_leds();
 }
 
 int power_supply_create_triggers(struct power_supply *psy)

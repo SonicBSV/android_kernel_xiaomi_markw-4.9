@@ -32,7 +32,11 @@
 #define CYCLES_PER_MICRO_SEC_DEFAULT 4915
 #define CCI_MAX_DELAY 1000000
 
+#ifdef CONFIG_MACH_XIAOMI_MARKW
+#define CCI_TIMEOUT msecs_to_jiffies(1000)
+#else
 #define CCI_TIMEOUT msecs_to_jiffies(500)
+#endif
 
 /* TODO move this somewhere else */
 #define MSM_CCI_DRV_NAME "msm_cci"
@@ -50,6 +54,7 @@
 /* Max bytes that can be read per CCI read transaction */
 #define CCI_READ_MAX 12
 #define CCI_I2C_READ_MAX_RETRIES 3
+#define CCI_READ_LEVEL_RETRIES 3
 #define CCI_I2C_MAX_READ 8192
 #define CCI_I2C_MAX_WRITE 8192
 
@@ -819,6 +824,7 @@ static int32_t msm_cci_i2c_read(struct v4l2_subdev *sd,
 	int32_t read_words = 0, exp_words = 0;
 	int32_t index = 0, first_byte = 0;
 	uint32_t i = 0;
+	uint32_t retry = 0;
 	enum cci_i2c_master_t master;
 	enum cci_i2c_queue_t queue = QUEUE_1;
 	struct cci_device *cci_dev = NULL;
@@ -947,9 +953,18 @@ static int32_t msm_cci_i2c_read(struct v4l2_subdev *sd,
 		rc = 0;
 	}
 
-	read_words = msm_camera_io_r_mb(cci_dev->base +
-		CCI_I2C_M0_READ_BUF_LEVEL_ADDR + master * 0x100);
 	exp_words = ((read_cfg->num_byte / 4) + 1);
+	/*
+	 * With some sensors (s5k5e8) the buffer level is still 0 right after
+	 * the read done interrupt.
+	 */
+	for (retry = 0; retry < CCI_READ_LEVEL_RETRIES; retry++) {
+		read_words = msm_camera_io_r_mb(cci_dev->base +
+			CCI_I2C_M0_READ_BUF_LEVEL_ADDR + master * 0x100);
+		if (read_words == exp_words)
+			break;
+		usleep_range(10, 20);
+	}
 	if (read_words != exp_words) {
 		pr_err("%s:%d read_words = %d, exp words = %d\n", __func__,
 			__LINE__, read_words, exp_words);
