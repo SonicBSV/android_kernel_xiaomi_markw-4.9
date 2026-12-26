@@ -21,6 +21,7 @@
  */
 static u32 cached_su_sid __read_mostly = 0;
 static u32 cached_zygote_sid __read_mostly = 0;
+static u32 cached_adbd_sid __read_mostly = 0;
 static u32 cached_init_sid __read_mostly = 0;
 u32 ksu_file_sid __read_mostly = 0;
 
@@ -181,6 +182,15 @@ void cache_sid(void)
         pr_info("Cached zygote SID: %u\n", cached_zygote_sid);
     }
 
+    err = security_secctx_to_secid(ADBD_CONTEXT, strlen(ADBD_CONTEXT),
+                                   &cached_adbd_sid);
+    if (err) {
+        pr_warn("Failed to cache adbd SID: %d\n", err);
+        cached_adbd_sid = 0;
+    } else {
+        pr_info("Cached adbd SID: %u\n", cached_adbd_sid);
+    }
+
     err = security_secctx_to_secid(INIT_CONTEXT, strlen(INIT_CONTEXT),
                                    &cached_init_sid);
     if (err) {
@@ -198,6 +208,10 @@ void cache_sid(void)
     } else {
         pr_info("Cached ksu_file SID: %u\n", ksu_file_sid);
     }
+
+#ifdef CONFIG_KSU_SUSFS
+    susfs_set_batch_sid();
+#endif
 }
 
 /*
@@ -250,6 +264,11 @@ bool is_zygote(const struct cred *cred)
     return is_sid_match(cred, cached_zygote_sid, ZYGOTE_CONTEXT);
 }
 
+bool is_adbd(const struct cred *cred)
+{
+    return is_sid_match(cred, cached_adbd_sid, ADBD_CONTEXT);
+}
+
 bool is_init(const struct cred *cred)
 {
     return is_sid_match(cred, cached_init_sid, INIT_CONTEXT);
@@ -270,3 +289,83 @@ void escape_to_root_for_adb_root(void)
     }
     commit_creds(cred);
 }
+
+
+#ifdef CONFIG_KSU_SUSFS
+/* SUSFS uses the same SELinux identities as KernelSU, plus zygote_next. */
+u32 susfs_ksu_sid __read_mostly = 0;
+u32 susfs_init_sid __read_mostly = 0;
+u32 susfs_zygote_sid __read_mostly = 0;
+u32 susfs_zygote_next_sid __read_mostly = 0;
+u32 susfs_priv_app_sid __read_mostly = 0;
+
+static void susfs_set_sid(const char *secctx_name, u32 *out_sid)
+{
+    int err;
+
+    if (!secctx_name || !out_sid)
+        return;
+
+    err = security_secctx_to_secid(secctx_name, strlen(secctx_name), out_sid);
+    if (err) {
+        pr_warn("SUSFS: failed to resolve SID for %s: %d\n", secctx_name, err);
+        *out_sid = 0;
+        return;
+    }
+    pr_info("SUSFS: SID %u for %s\n", *out_sid, secctx_name);
+}
+
+bool susfs_is_sid_equal(const struct cred *cred, u32 sid)
+{
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
+    const struct task_security_struct *tsec = selinux_cred(cred);
+#else
+    const struct cred_security_struct *tsec = selinux_cred(cred);
+#endif
+
+    return tsec && sid && tsec->sid == sid;
+}
+
+u32 susfs_get_sid_from_name(const char *secctx_name)
+{
+    u32 sid = 0;
+
+    if (secctx_name)
+        security_secctx_to_secid(secctx_name, strlen(secctx_name), &sid);
+    return sid;
+}
+
+u32 susfs_get_current_sid(void)
+{
+    return current_sid();
+}
+
+bool susfs_is_current_zygote_domain(void)
+{
+    return susfs_is_sid_equal(current_cred(), susfs_zygote_sid);
+}
+
+bool susfs_is_current_zygote_next_domain(void)
+{
+    return susfs_is_sid_equal(current_cred(), susfs_zygote_next_sid);
+}
+
+bool susfs_is_current_ksu_domain(void)
+{
+    return is_ksu_domain();
+}
+
+bool susfs_is_current_init_domain(void)
+{
+    return susfs_is_sid_equal(current_cred(), susfs_init_sid);
+}
+
+void susfs_set_batch_sid(void)
+{
+    susfs_set_sid(ZYGOTE_CONTEXT, &susfs_zygote_sid);
+    susfs_set_sid("u:r:zygote_next:s0", &susfs_zygote_next_sid);
+    susfs_set_sid(KERNEL_SU_CONTEXT, &susfs_ksu_sid);
+    susfs_set_sid(INIT_CONTEXT, &susfs_init_sid);
+    susfs_set_sid("u:r:priv_app:s0:c512,c768", &susfs_priv_app_sid);
+}
+#endif

@@ -4,6 +4,8 @@ kernelsu-objs += compat/kernel_compat.o
 kernelsu-objs += feature/kernel_umount.o
 kernelsu-objs += feature/sulog.o
 kernelsu-objs += feature/sucompat.o
+kernelsu-objs += feature/shell_su_adb_only.o
+kernelsu-objs += feature/module_blacklist.o
 
 kernelsu-objs += hook/hook_manager.o
 kernelsu-objs += hook/lsm_hooks.o
@@ -14,6 +16,7 @@ kernelsu-objs += infra/file_wrapper.o
 kernelsu-objs += infra/event_queue.o
 kernelsu-objs += infra/seccomp_cache.o
 kernelsu-objs += infra/su_mount_ns.o
+kernelsu-objs += infra/symbol_resolver.o
 
 ifneq ($(CONFIG_KSU_DISABLE_MANAGER),y)
 kernelsu-objs += manager/apk_sign.o
@@ -24,6 +27,7 @@ endif
 kernelsu-objs += policy/allowlist.o
 kernelsu-objs += policy/app_profile.o
 kernelsu-objs += policy/feature.o
+kernelsu-objs += policy/uid_policy.o
 
 kernelsu-objs += runtime/boot_event.o
 kernelsu-objs += runtime/ksud_integration.o
@@ -34,10 +38,6 @@ kernelsu-objs += selinux/sepolicy.o
 
 kernelsu-objs += sulog/event.o
 kernelsu-objs += sulog/fd.o
-
-ifeq ($(CONFIG_KSU_SUSFS),y)
-kernelsu-objs += susfs/susfs_cmd.o
-endif
 
 kernelsu-objs += supercall/dispatch.o
 kernelsu-objs += supercall/perm.o
@@ -71,10 +71,11 @@ ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include
 
 obj-$(CONFIG_KSU) += kernelsu.o
 
-# Vendored KernelSU-Next 194a4d05.  Do not infer a release version from
-# the enclosing kernel's Git history or fetch anything during a build.
-ccflags-y += -DKSU_VERSION=33004
-ccflags-y += -DKSU_VERSION_TAG=\"v3.1.0\"
+# Vendored KernelSU-Next aff55cb161b41be6668079b32db9b8609c7640fa (legacy).
+# Pin metadata: never fetch or infer a release version during a kernel build.
+ccflags-y += -DKSU_VERSION=33337
+ccflags-y += -DKSU_VERSION_TAG=\"v3.4.0-legacy\"
+ccflags-y += -DKSU_NO_PREINIT
 
 ifndef KSU_NEXT_MANAGER_SIZE
 KSU_NEXT_MANAGER_SIZE := 0x3e6
@@ -110,7 +111,6 @@ ccflags-y += -DKSU_SYSCALL_TABLE_HOOK
 HAVE_KSU_HOOK := 0
 kernelsu-objs += hook/patch_memory.o
 kernelsu-objs += hook/syscall_table_hook.o
-kernelsu-objs += infra/symbol_resolver.o
 endif
 
 ifeq ($(CONFIG_KSU_MANUAL_HOOK), y)

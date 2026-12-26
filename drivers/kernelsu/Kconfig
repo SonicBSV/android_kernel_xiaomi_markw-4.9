@@ -76,18 +76,8 @@ menu "KernelSU - SUSFS"
 
 config KSU_SUSFS
 	bool "KernelSU addon - SUSFS"
-	depends on KSU
-	default n
-	help
-	  Enable SUSFS 4KSU kernel support for this KernelSU integration.
-
-config KSU_SUSFS_HAS_MAGIC_MOUNT
-	bool "KernelSU uses Magic Mount"
-	depends on KSU_SUSFS
-	default n
-	help
-	  Enable only if this KernelSU build mounts modules through
-	  /debug_ramdisk/workdir.
+	depends on KSU && THREAD_INFO_IN_TASK
+	default y
 
 config KSU_SUSFS_SUS_PATH
 	bool "Hide suspicious paths"
@@ -99,35 +89,10 @@ config KSU_SUSFS_SUS_MOUNT
 	depends on KSU_SUSFS
 	default y
 
-config KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT
-	bool "Automatically hide KernelSU default mounts"
-	depends on KSU_SUSFS_SUS_MOUNT && KSU_SUSFS_HAS_MAGIC_MOUNT
-	default n
-
-config KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT
-	bool "Automatically hide bind mounts"
-	depends on KSU_SUSFS_SUS_MOUNT && KSU_SUSFS_HAS_MAGIC_MOUNT
-	default n
-
 config KSU_SUSFS_SUS_KSTAT
-	bool "Spoof suspicious kstat"
+	bool "Spoof suspicious kstat data"
 	depends on KSU_SUSFS
 	default y
-
-config KSU_SUSFS_SUS_OVERLAYFS
-	bool "Spoof overlayfs kstat and statfs"
-	depends on KSU_SUSFS
-	default y
-
-config KSU_SUSFS_TRY_UMOUNT
-	bool "Use SUSFS try_umount"
-	depends on KSU_SUSFS
-	default y
-
-config KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT
-	bool "Automatically add bind mounts to try_umount"
-	depends on KSU_SUSFS_TRY_UMOUNT && KSU_SUSFS_HAS_MAGIC_MOUNT
-	default n
 
 config KSU_SUSFS_SPOOF_UNAME
 	bool "Spoof uname"
@@ -135,29 +100,39 @@ config KSU_SUSFS_SPOOF_UNAME
 	default y
 
 config KSU_SUSFS_ENABLE_LOG
-	bool "Enable SUSFS kernel logging"
+	bool "Enable SuSFS kernel logging"
 	depends on KSU_SUSFS
-	default y
+	default n
+
+config KSU_SUSFS_AVC_LOG_SPOOFING
+	bool "Spoof KernelSU domain in SELinux AVC audit messages"
+	depends on KSU_SUSFS && SECURITY_SELINUX && PROC_FS
+	default n
 
 config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
-	bool "Hide KernelSU and SUSFS symbols"
+	bool "Hide KernelSU and SuSFS symbols from kallsyms"
 	depends on KSU_SUSFS
 	default y
 
 config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-	bool "Spoof proc cmdline"
+	bool "Spoof cmdline or bootconfig"
 	depends on KSU_SUSFS
 	default y
 
 config KSU_SUSFS_OPEN_REDIRECT
-	bool "Enable open redirect"
+	bool "Redirect selected opens"
 	depends on KSU_SUSFS
 	default y
 
-config KSU_SUSFS_SUS_SU
-	bool "Enable deprecated SUS_SU"
-	depends on KSU_SUSFS && KPROBES
-	default n
+config KSU_SUSFS_SUS_MAP
+	bool "Hide selected file-backed memory mappings"
+	depends on KSU_SUSFS
+	default y
+
+config KSU_SUSFS_PRIORITY_UID_FILTER
+	bool "Hide selected app UIDs from priority syscalls"
+	depends on KSU_SUSFS
+	default y
 
 endmenu
 
