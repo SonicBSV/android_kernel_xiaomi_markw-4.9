@@ -397,6 +397,22 @@ static bool ft5x06_button_disabled(struct ft5x06_ts_data *data, u32 id, u32 y)
 	       id < mt->num_slots && !input_mt_is_active(&mt->slots[id]);
 }
 
+/*
+ * Hold off the next suspend from hard interrupt context, so that the thread
+ * can read the gesture once the I2C controller has resumed.
+ */
+static irqreturn_t ft5x06_ts_hardirq(int irq, void *dev_id)
+{
+#if WT_CTP_GESTURE_SUPPORT
+	struct ft5x06_ts_data *data = dev_id;
+
+	if (data && data->gesture_suspend)
+		pm_wakeup_event(&data->client->dev, 1000);
+#endif
+
+	return IRQ_WAKE_THREAD;
+}
+
 static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
 {
 	struct ft5x06_ts_data *data = dev_id;
@@ -712,7 +728,9 @@ static int ft5x06_ts_suspend(struct device *dev)
 #if WT_CTP_GESTURE_SUPPORT
 	if (gtp_gesture_onoff == '1') {
 		/* Enable gesture mode on controller */
-		ft5x0x_write_reg(gesture_client, 0xd0, 0x01);
+		err = ft5x0x_write_reg(gesture_client, 0xd0, 0x01);
+		if (err < 0)
+			dev_err(dev, "Failed to enable gesture mode: %d\n", err);
 		if (fts_updateinfo_curr.CHIP_ID == 0x54 || fts_updateinfo_curr.CHIP_ID == 0x58) {
 			ft5x0x_write_reg(gesture_client, 0xd1, 0xff);
 			ft5x0x_write_reg(gesture_client, 0xd2, 0xff);
@@ -721,6 +739,15 @@ static int ft5x06_ts_suspend(struct device *dev)
 			ft5x0x_write_reg(gesture_client, 0xd7, 0xff);
 			ft5x0x_write_reg(gesture_client, 0xd8, 0xff);
 		}
+		/*
+		 * The controller only pulses the line for a gesture. A level
+		 * interrupt is neither replayed by the MPM after deep sleep
+		 * nor resent by the IRQ core on resume, so use an edge while
+		 * the screen is off.
+		 */
+		err = irq_set_irq_type(data->client->irq, IRQ_TYPE_EDGE_FALLING);
+		if (err)
+			dev_err(dev, "Failed to set edge trigger: %d\n", err);
 		/* Allow IRQ to wake system - do NOT disable IRQ here */
 		data->gesture_irq_wake = !enable_irq_wake(data->client->irq);
 		if (!data->gesture_irq_wake)
@@ -800,6 +827,10 @@ static int ft5x06_ts_resume(struct device *dev)
 			disable_irq_wake(data->client->irq);
 		data->gesture_irq_wake = false;
 		data->gesture_suspend = false;
+		err = irq_set_irq_type(data->client->irq,
+			data->pdata->irq_gpio_flags & IRQF_TRIGGER_MASK);
+		if (err)
+			dev_err(dev, "Failed to restore trigger: %d\n", err);
 		data->suspended = false;
 		dev_info(dev, "Gesture resume done\n");
 		return 0;
@@ -2710,9 +2741,9 @@ static int ft5x06_ts_probe(struct i2c_client *client,
 
 	device_init_wakeup(&client->dev, true);
 
-	err = request_threaded_irq(client->irq, NULL,
+	err = request_threaded_irq(client->irq, ft5x06_ts_hardirq,
 		ft5x06_ts_interrupt,
-		pdata->irq_gpio_flags | IRQF_ONESHOT,
+		pdata->irq_gpio_flags | IRQF_ONESHOT | IRQF_NO_SUSPEND,
 		client->dev.driver->name, data);
 	if (err) {
 		dev_err(&client->dev, "request irq failed\n");
