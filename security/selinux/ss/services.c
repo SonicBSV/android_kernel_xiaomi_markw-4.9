@@ -101,6 +101,23 @@ int ss_initialized;
  */
 static u32 latest_granting;
 
+/*
+ * Advance the policy sequence number after an in-place policy change. The
+ * AVC refuses entries older than the last number it was reset with, so the
+ * same counter has to feed both avc_ss_reset() and the access decisions.
+ */
+u32 security_bump_policy_seqno(void)
+{
+	unsigned long flags;
+	u32 seqno;
+
+	write_lock_irqsave(&policy_rwlock, flags);
+	seqno = ++latest_granting;
+	write_unlock_irqrestore(&policy_rwlock, flags);
+
+	return seqno;
+}
+
 /* Forward declaration. */
 static int context_struct_to_string(struct context *context, char **scontext,
 				    u32 *scontext_len);

@@ -98,6 +98,7 @@ extern int selinux_policycap_nnp_nosuid_transition;
 int security_mls_enabled(void);
 
 int security_load_policy(void *data, size_t len);
+u32 security_bump_policy_seqno(void);
 int security_read_policy(void **data, size_t *len);
 size_t security_policydb_len(void);
 

@@ -61,9 +61,8 @@ static void reset_avc_cache()
 	#if defined(KSU_COMPAT_USE_SELINUX_STATE)
 	u32 seqno = selinux_state.ss ? ++selinux_state.ss->latest_granting : 1;
 	#else
-	/* 4.9: no selinux_state; use a monotonic local seqno for AVC/policyload notifications */
-	static u32 ksu_avc_seqno = 1;
-	u32 seqno = ++ksu_avc_seqno;
+	/* 4.9: no selinux_state; advance the counter used for access decisions */
+	u32 seqno = security_bump_policy_seqno();
 	#endif
 
 #if ((!defined(KSU_COMPAT_USE_SELINUX_STATE)) || \
