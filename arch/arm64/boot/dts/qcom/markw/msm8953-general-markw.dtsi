@@ -102,7 +102,6 @@
 	qcom,resume-delta-mv = <50>;
 	qcom,iterm-ma = <100>;
 	qcom,rparasitic-uohm = <100000>;
-	qcom,fastchg-current-ma = <3000>;
 	qcom,aicl-rerun-period-s = <180>;
         qcom,chg-inhibit-fg;
 	qcom,thermal-mitigation = <3000 2500 2000 1500 1000>;
