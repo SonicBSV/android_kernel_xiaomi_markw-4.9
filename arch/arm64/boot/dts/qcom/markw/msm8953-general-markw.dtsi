@@ -104,7 +104,7 @@
 	qcom,rparasitic-uohm = <100000>;
 	qcom,aicl-rerun-period-s = <180>;
         qcom,chg-inhibit-fg;
-	qcom,thermal-mitigation = <3000 2500 2000 1500 1000>;
+	qcom,thermal-mitigation = <2000 1200 1000 800 800>;
 	qcom,charge-unknown-battery;
 	/delete-property/ qcom,parallel-usb-min-current-ma;
 	/delete-property/ qcom,parallel-usb-9v-min-current-ma;

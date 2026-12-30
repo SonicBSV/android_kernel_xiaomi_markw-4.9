@@ -18,6 +18,7 @@
 #include <linux/errno.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/ratelimit.h>
 #include <linux/interrupt.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
@@ -261,6 +262,7 @@ struct smbchg_chip {
 	struct smbchg_regulator		otg_vreg;
 	struct smbchg_regulator		ext_otg_vreg;
 	struct work_struct		usb_set_online_work;
+	struct delayed_work		weak_chg_retry_work;
 	struct delayed_work		vfloat_adjust_work;
 	struct delayed_work		hvdcp_det_work;
 	spinlock_t			sec_access_lock;
@@ -6589,6 +6591,26 @@ out:
 	return IRQ_HANDLED;
 }
 
+/*
+ * As in the stock 3.18 kernel, re-run APSD after a very weak charger was
+ * detected: the source detect edges drop WEAK_CHARGER_EN_VOTER.
+ * Do not use rerun_apsd() here, it makes src_detect_handler() ignore them.
+ */
+static void smbchg_weak_chg_retry_work(struct work_struct *work)
+{
+	struct smbchg_chip *chip = container_of(work, struct smbchg_chip,
+						weak_chg_retry_work.work);
+	int rc;
+
+	if (!chip->very_weak_charger || !is_usb_present(chip))
+		return;
+
+	rc = smbchg_masked_write(chip, chip->usb_chgpth_base + USB_CMD_APSD,
+					APSD_RERUN, APSD_RERUN);
+	if (rc)
+		pr_err("Couldn't re-run APSD rc=%d\n", rc);
+}
+
 /**
  * usbin_uv_handler() - this is called when USB charger is removed
  * @chip: pointer to smbchg_chip chip
@@ -6596,6 +6618,7 @@ out:
  */
 #define ICL_MODE_MASK		SMB_MASK(5, 4)
 #define ICL_MODE_HIGH_CURRENT	0
+static DEFINE_RATELIMIT_STATE(weak_chg_retry_rs, 60 * HZ, 3);
 static irqreturn_t usbin_uv_handler(int irq, void *_chip)
 {
 	struct smbchg_chip *chip = _chip;
@@ -6673,6 +6696,11 @@ static irqreturn_t usbin_uv_handler(int irq, void *_chip)
 		chip->usb_health = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
 		power_supply_changed(chip->usb_psy);
 		schedule_work(&chip->usb_set_online_work);
+
+		/* at most 3 retries a minute, for a really bad charger */
+		if (__ratelimit(&weak_chg_retry_rs))
+			schedule_delayed_work(&chip->weak_chg_retry_work,
+					msecs_to_jiffies(2000));
 	}
 
 	smbchg_wipower_check(chip);
@@ -8422,6 +8450,8 @@ static int smbchg_probe(struct platform_device *pdev)
 	}
 
 	INIT_WORK(&chip->usb_set_online_work, smbchg_usb_update_online_work);
+	INIT_DELAYED_WORK(&chip->weak_chg_retry_work,
+			smbchg_weak_chg_retry_work);
 	INIT_DELAYED_WORK(&chip->parallel_en_work,
 			smbchg_parallel_usb_en_work);
 	INIT_DELAYED_WORK(&chip->vfloat_adjust_work, smbchg_vfloat_adjust_work);
@@ -8644,6 +8674,7 @@ static int smbchg_remove(struct platform_device *pdev)
 {
 	struct smbchg_chip *chip = dev_get_drvdata(&pdev->dev);
 
+	cancel_delayed_work_sync(&chip->weak_chg_retry_work);
 	debugfs_remove_recursive(chip->debug_root);
 
 	destroy_votable(chip->aicl_deglitch_short_votable);
