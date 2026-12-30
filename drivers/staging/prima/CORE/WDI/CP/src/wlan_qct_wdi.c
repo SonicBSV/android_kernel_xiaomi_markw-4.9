@@ -28634,6 +28634,8 @@ WDI_ProcessPrefNetworkFoundInd
   WDI_LowLevelIndType   wdiInd;
   tpPrefNetwFoundParams pNetwFoundParams;
   wpt_uint32 msgsize;
+  wpt_uint32 hdrsize;
+  wpt_uint32 freq;
 
 
   /*-------------------------------------------------------------------------
@@ -28652,6 +28654,29 @@ WDI_ProcessPrefNetworkFoundInd
     Extract indication and send it to UMAC
   -------------------------------------------------------------------------*/
   pNetwFoundParams = (tpPrefNetwFoundParams)(pEventData->pEventData);
+
+  /*
+   * Older firmware sends this indication without the freq field, so the frame
+   * starts 4 bytes earlier. What is then read as freq is the start of the
+   * 802.11 header, which can never be a valid channel frequency.
+   */
+  hdrsize = sizeof(tPrefNetwFoundParams) - sizeof(pNetwFoundParams->freq);
+  freq = 0;
+  if (pEventData->uEventDataSize >= sizeof(tPrefNetwFoundParams) &&
+      pNetwFoundParams->freq >= 2400 && pNetwFoundParams->freq <= 6000)
+  {
+     hdrsize = sizeof(tPrefNetwFoundParams);
+     freq = pNetwFoundParams->freq;
+  }
+
+  if (pEventData->uEventDataSize < hdrsize ||
+      pNetwFoundParams->frameLength > pEventData->uEventDataSize - hdrsize)
+  {
+     WPAL_TRACE( eWLAN_MODULE_DAL_CTRL, eWLAN_PAL_TRACE_LEVEL_ERROR,
+                 "%s: truncated indication, size %u", __func__,
+                 pEventData->uEventDataSize);
+     return WDI_STATUS_E_FAILURE;
+  }
 
   msgsize = sizeof(tPrefNetwFoundParams) + pNetwFoundParams->frameLength;
   wdiInd.wdiIndicationData.wdiPrefNetworkFoundInd.pData =
@@ -28673,9 +28698,9 @@ WDI_ProcessPrefNetworkFoundInd
   wdiInd.wdiIndicationData.wdiPrefNetworkFoundInd.rssi = pNetwFoundParams->rssi;
   wdiInd.wdiIndicationData.wdiPrefNetworkFoundInd.frameLength =
       pNetwFoundParams->frameLength;
-  wdiInd.wdiIndicationData.wdiPrefNetworkFoundInd.freq = pNetwFoundParams->freq;
+  wdiInd.wdiIndicationData.wdiPrefNetworkFoundInd.freq = freq;
   wpalMemoryCopy( wdiInd.wdiIndicationData.wdiPrefNetworkFoundInd.pData,
-      (wpt_uint8 *)pEventData->pEventData + sizeof(tPrefNetwFoundParams),
+      (wpt_uint8 *)pEventData->pEventData + hdrsize,
       pNetwFoundParams->frameLength);
 
   /*Fill in the indication parameters*/
