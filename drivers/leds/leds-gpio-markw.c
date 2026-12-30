@@ -34,6 +34,9 @@
 
 #define HRTIME_JUST_DELAY 9000
 
+/* same limit as Android ConsumerIrService */
+#define IR_MAX_XMIT_TIME_US 2000000
+
 
 
 #ifndef USE_HRTIMER_SIMULATION
@@ -73,7 +76,7 @@ struct gpio_led_data {
 			unsigned long *delay_on, unsigned long *delay_off);
 };
 
-struct mutex ir_lock;
+static DEFINE_MUTEX(ir_lock);
 
 
 #if defined (WT_USE_FAN54015)
@@ -377,6 +380,8 @@ static ssize_t transmit_store(struct device *dev,
 	int *temp_buf = (int*)buf;
 	int rc = 0;
 	u32 carrier, period;
+	u32 total_us = 0;
+	size_t i;
 
 	struct gpio_ir_tx_packet gpkt = {};
 	struct led_classdev *led_cdev = dev_get_drvdata(dev);
@@ -384,9 +389,25 @@ static ssize_t transmit_store(struct device *dev,
 			container_of(led_cdev, struct gpio_led_data, cdev);
 
 
-	mutex_lock(&ir_lock);
+	/* carrier frequency followed by at least one duration, all u32 */
+	if (count < 2 * sizeof(u32) || count % sizeof(u32))
+		return -EINVAL;
 
 	carrier = temp_buf[0];
+	if (!carrier)
+		return -EINVAL;
+
+	/* the pattern is sent with interrupts off, so bound its length */
+	for (i = 1; i < count / sizeof(u32); i++) {
+		u32 us = ((const u32 *)buf)[i];
+
+		if (us > IR_MAX_XMIT_TIME_US - total_us)
+			return -EINVAL;
+		total_us += us;
+	}
+
+	mutex_lock(&ir_lock);
+
 	period = NSEC_PER_MSEC / carrier;
 
 	gpkt.pulse = period * DUTY_CLCLE / 100;
@@ -411,7 +432,7 @@ static ssize_t transmit_store(struct device *dev,
 
 	mutex_unlock(&ir_lock);
 
-	return rc;
+	return rc < 0 ? rc : count;
 }
 static DEVICE_ATTR(transmit, 0664, transmit_show, transmit_store);
 
@@ -617,7 +638,6 @@ static int gpio_led_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, priv);
 	pm_qos_add_request(&infrared_qos_req,
 			PM_QOS_CPU_DMA_LATENCY, PM_QOS_DEFAULT_VALUE);
-	mutex_init(&ir_lock);
 
 	return 0;
 }
